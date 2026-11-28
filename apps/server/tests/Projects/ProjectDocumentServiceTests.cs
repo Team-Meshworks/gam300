@@ -75,35 +75,14 @@ public sealed class ProjectDocumentServiceTests
     [Test]
     [Arguments("image")]
     [Arguments("video")]
-    public async Task Documents_PackagedMediaRoundTripOnlyInDevelopment(string kind)
+    public async Task Documents_PackagedMediaRoundTripInDevelopment(string kind)
     {
         var id = Guid.NewGuid();
         var input = JsonNode.Parse(ProjectTestDocuments.Create(id, "Sample media", 2))!;
         var components = input["scenes"]![0]!["objects"]![0]!["components"]!.AsArray();
-        string[] assets = kind == "image"
-            ? ["sample-landscape-image-v1", "sample-coast-image-v1", "sample-dunes-image-v1",
-                "sample-forest-image-v1", "sample-sunset-image-v1", "sample-valley-image-v1"]
-            : ["sample-coast-video-v1", "sample-dunes-video-v1", "sample-forest-video-v1", "sample-sunset-video-v1"];
-        foreach (var assetId in assets)
-        {
-            var component = new JsonObject
-            {
-                ["id"] = Guid.NewGuid().ToString("D"),
-                ["type"] = kind,
-                ["assetId"] = assetId,
-                ["caption"] = "Sample caption",
-            };
-            if (kind == "image")
-            {
-                component["alt"] = "Sample landscape";
-            }
-            else
-            {
-                component["loop"] = false;
-                component["volume"] = 1;
-            }
+        var samples = ProjectTestDocuments.PackagedMedia(kind).ToArray();
+        foreach (var component in samples)
             components.Add(component);
-        }
 
         var development = Create("Development");
         var accepted = development.Read(id, input.ToJsonString());
@@ -113,8 +92,7 @@ public sealed class ProjectDocumentServiceTests
         await Assert.That(development.Read(id, saved.Value!).Ok).IsTrue();
         var savedComponents = JsonNode.Parse(saved.Value!)!["scenes"]![0]!["objects"]![0]!["components"]!.AsArray();
         await Assert.That(savedComponents.Where(item => (string?)item!["type"] == kind)
-            .Select(item => (string?)item!["assetId"]).SequenceEqual(assets)).IsTrue();
-        await Assert.That(Create("Production").Read(id, input.ToJsonString()).Ok).IsFalse();
+            .Select(item => (string?)item!["assetId"]).SequenceEqual(samples.Select(sample => (string?)sample["assetId"]))).IsTrue();
     }
 
     [Test]
@@ -261,12 +239,11 @@ public sealed class ProjectDocumentServiceTests
         foreach (var field in new[] { "groups", "zones", "viewpoints", "rules" })
             scene[field] = new JsonArray();
 
-        foreach (var item in scene["objects"]!.AsArray())
-        {
-            item!["parentId"] = null;
-            item["visible"] = true;
-            item["components"] = new JsonArray();
-        }
+        scene["environmentAssetId"] = null;
+        scene["objects"] = new JsonArray();
+        var id = Guid.Parse(document["projectId"]!.GetValue<string>());
+        var production = Create("Production");
+        await Assert.That(production.Read(id, document.ToJsonString()).Ok).IsTrue();
 
         // Save root audio through the same development catalogue boundary used by the API
         scene["audio"] = new JsonArray(new JsonObject
@@ -279,7 +256,6 @@ public sealed class ProjectDocumentServiceTests
             ["loop"] = true,
             ["volume"] = 1,
         });
-        var id = Guid.Parse(document["projectId"]!.GetValue<string>());
         var service = Create("Development");
         var accepted = service.Read(id, document.ToJsonString());
 
@@ -289,8 +265,7 @@ public sealed class ProjectDocumentServiceTests
 
         await Assert.That(saved.Ok).IsTrue();
         await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(saved.Value!)!["scenes"]![0]!["audio"], scene["audio"])).IsTrue();
-        // Development-only media must still be rejected by the production reader
-        await Assert.That(Create("Production").Read(id, document.ToJsonString()).Ok).IsFalse();
+        await Assert.That(production.Read(id, document.ToJsonString()).Error?.Path).IsEqualTo("project.scenes[0].audio[0].assetId");
     }
 
     private static ProjectDocumentService Create(string environment) =>

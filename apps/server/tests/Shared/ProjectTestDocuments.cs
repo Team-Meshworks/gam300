@@ -56,6 +56,37 @@ internal static class ProjectTestDocuments
         return document.ToJsonString();
     }
 
+    public static IEnumerable<JsonObject> PackagedMedia(string kind)
+    {
+        string[] assets = kind switch
+        {
+            "image" => ["sample-landscape-image-v1", "sample-coast-image-v1", "sample-dunes-image-v1",
+                "sample-forest-image-v1", "sample-sunset-image-v1", "sample-valley-image-v1"],
+            "video" => ["sample-coast-video-v1", "sample-dunes-video-v1", "sample-forest-video-v1", "sample-sunset-video-v1"],
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
+        foreach (var assetId in assets)
+        {
+            var component = new JsonObject
+            {
+                ["id"] = Guid.NewGuid().ToString("D"),
+                ["type"] = kind,
+                ["assetId"] = assetId,
+                ["caption"] = "Sample caption",
+            };
+            if (kind == "image")
+            {
+                component["alt"] = "Sample landscape";
+            }
+            else
+            {
+                component["loop"] = false;
+                component["volume"] = 1;
+            }
+            yield return component;
+        }
+    }
+
     public static void PadTitleToBytes(JsonNode document, int bytes)
     {
         // Budget the exact representation that will be uploaded, not a separately serialized copy.
