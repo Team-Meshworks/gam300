@@ -1,7 +1,11 @@
 {
   "account-header": {"seconds": 19},
   "accounts": {"seconds": 32},
-  "admin-navigation": {"seconds": 30},
+  "admin-navigation": {"seconds": 30, "fixtures": [
+    "tests/admin-navigation-regression.check.mjs",
+    "tests/admin-classes-navigation.check.mjs",
+    "tests/admin-project-grants-navigation.check.mjs"
+  ]},
   "asset-admin": {"seconds": 13},
   "assignment-screen": {"seconds": 14, "path": "/ui-preview/assignment-test.html"},
   "blank-project": {"seconds": 20},
@@ -33,7 +37,10 @@
   "publication-access": {"seconds": 2},
   "publication-readiness": {"seconds": 6},
   "review-directory": {"seconds": 8, "path": "/ui-preview.html"},
-  "reviews": {"seconds": 22},
+  "reviews": {"seconds": 22, "fixtures": [
+    "tests/review-workflow.check.mjs",
+    "tests/review-exit-publish.check.mjs"
+  ]},
   "server-autosave": {"seconds": 103},
   "sounds": {"seconds": 9},
   "starter-room-transform": {"seconds": 18},
@@ -47,6 +54,10 @@
   "teacher-roster-account-switch": {"seconds": 3},
   "ui": {"seconds": 4, "path": "/ui-preview.html"},
   "viewpoints": {"seconds": 6},
-  "visitor": {"seconds": 65},
+  "visitor": {"seconds": 65, "fixtures": [
+    "tests/visitor-rooms.check.mjs",
+    "tests/visitor-v2.check.mjs",
+    "tests/native-media-fixture.mjs"
+  ]},
   "workspace-assignments": {"seconds": 7}
 }

@@ -17,12 +17,16 @@ class CiSelectionTests(unittest.TestCase):
         self.web = root / "apps/web"
         for name in (
             "editor/example.tsx", "editor/example.test.ts", "editor/preview.html",
-            "tests/preview.mjs", "tests/play.mjs", "tests/walk.mjs",
+            "tests/preview.mjs", "tests/play.mjs", "tests/walk.mjs", "tests/replays.mjs",
+            "tests/preview-and-player.mjs", "tests/fixture-helper.mjs",
         ):
             path = self.web / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.touch()
-        catalog = {"preview": {"seconds": 1, "path": "/preview.html#panel"}, "player": {"seconds": 2}}
+        catalog = {
+            "preview": {"seconds": 1, "path": "/preview.html#panel", "fixtures": ["tests/preview-and-player.mjs"]},
+            "player": {"seconds": 2, "fixtures": ["tests/replays.mjs", "tests/preview-and-player.mjs"]},
+        }
         scripts = {
             "test:preview": "node tests/preview.mjs",
             "test:player": "node tests/play.mjs && node tests/walk.mjs",
@@ -39,6 +43,28 @@ class CiSelectionTests(unittest.TestCase):
             self.assertEqual(self.checks(plan("pull_request", [path])), ["preview /preview.html#panel"])
         self.assertEqual(self.checks(plan("pull_request", ["apps/web/tests/walk.mjs"])), ["player"])
 
+    def test_nested_fixtures_match_their_owners_and_preserve_other_requests(self):
+        nested = "apps/web/tests/replays.mjs"
+        def plan_for(*paths):
+            return plan("pull_request", [nested, *paths])
+
+        result = plan_for("docs/guide.md")
+        self.assertEqual(self.checks(result), ["player"])
+        self.assertFalse(result["server"])
+        self.assertEqual(result["unit_files"], [])
+        self.assertEqual(plan_for("apps/web/editor/example.test.ts")["unit_files"], ["editor/example.test.ts"])
+        self.assertTrue(plan_for("apps/server/tests/ExampleTests.cs")["server"])
+        self.assertCountEqual(self.checks(plan_for("apps/web/tests/preview-and-player.mjs")),
+                              ["player", "preview /preview.html#panel"])
+        for path in ("apps/web/tests/fixture-helper.mjs", "apps/web/tests/unlisted.mjs"):
+            fallback = plan_for(path)
+            self.assertEqual(len(self.checks(fallback)), 2)
+            self.assertTrue(fallback["server"])
+            self.assertIsNone(fallback["unit_files"])
+        (self.web / "tests/replays.mjs").unlink()
+        self.assertTrue(plan_for()["server"])
+        self.assertEqual(len(self.checks(plan_for())), 2)
+
     def test_documentation_and_full_unit_changes_leave_expensive_pr_jobs_idle(self):
         result = plan("pull_request", ["docs/guide.md", "apps/web/editor/example.test.ts"])
         self.assertEqual(result, {"browser": [], "proof": False, "server": False,
@@ -46,7 +72,7 @@ class CiSelectionTests(unittest.TestCase):
 
     def test_csharp_test_edits_exercise_the_server_and_embedded_browser_suite(self):
         result = plan("pull_request", ["apps/server/tests/ExampleTests.cs"])
-        self.assertEqual(result, {"browser": [], "proof": False, "server": True, "unit_files": []})
+        self.assertEqual(result, {"browser": [], "proof": False, "server": True, "unit_files": None})
 
     def test_related_units_need_a_known_test_and_broader_prs_get_the_full_suite(self):
         module = "apps/web/editor/example.tsx"
@@ -56,11 +82,11 @@ class CiSelectionTests(unittest.TestCase):
                                   ["editor/example.tsx", "editor/example.test.ts"])
         for event, paths in [("push", [module]), ("pull_request", [module, "assets/manifest.json"]),
                              ("pull_request", ["apps/web/editor/deleted.ts"]), ("pull_request", None)]:
-            self.assertEqual(plan(event, paths)["unit_files"], [])
+            self.assertIsNone(plan(event, paths)["unit_files"])
 
         (self.web / "editor/example.test.ts").rename(self.web / "editor/moved.test.ts")
         for changes in ([module], [test, "apps/web/editor/moved.test.ts"]):
-            self.assertEqual(plan("pull_request", changes)["unit_files"], [])
+            self.assertIsNone(plan("pull_request", changes)["unit_files"])
 
     def test_trx_escapes_the_nul_in_the_username_case_and_preserves_valid_unicode(self):
         self.assertEqual(trx_display_name("login(nul\0name)"), r"login(nul\u0000name)")
@@ -95,6 +121,14 @@ class CiSelectionTests(unittest.TestCase):
         for shard in shards:
             self.assertEqual(sum(serial.get(name, 0) for name in shard), 9)
             self.assertEqual(sum(weights[name] for name in shard), 30)
+
+
+class RepositorySelectionTests(unittest.TestCase):
+    def test_visitor_content_fixture_only_runs_visitor(self):
+        result = plan("pull_request", ["apps/web/tests/visitor-v2.check.mjs"])
+        self.assertEqual([shard["checks"] for shard in result["browser"]], ["visitor"])
+        self.assertFalse(result["server"])
+        self.assertEqual(result["unit_files"], [])
 
 
 if __name__ == "__main__":

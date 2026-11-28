@@ -180,19 +180,22 @@ Pushes to `main` and `dev` and manual dispatches run the full build and regressi
 Pull requests targeting either branch get a read-only web check. Oxlint, Bun type checking,
 Vitest and both Vite builds run in parallel with the other source checks. For PRs that only
 edit web unit tests or TypeScript modules with a colocated test, Vitest runs the changed tests,
-each changed module's colocated test, and tests related through its import graph. Other changes
-and full runs exercise the entire unit suite.
+each changed module's colocated test, and tests related through its import graph. Documentation
+and registered browser fixtures add no Vitest tests to a PR. An unknown input or a full run
+exercises the entire unit suite.
 The native builds and standalone Docker build also typecheck. npm installs the pinned Bun binary.
 The release image is built concurrently with the source checks and is tested behind Caddy.
 Both build modes enforce the 500 kB JavaScript chunk budget.
 
 The PR selector skips the frontend browser fixtures for documentation, web unit-test and
 C# test-only changes. C# test edits still run all server shards. The selector chooses
-the fixtures that own changed browser entry scripts or preview HTML routes. Application code,
+the groups that own changed browser entry scripts, nested fixtures or preview HTML routes. Application code,
 shared helpers, configuration, assets, server changes and an unavailable comparison run the
 full browser set. Each browser group runs against its own Vite server. The catalog in
-[`browser-checks.json`](../.github/ci/browser-checks.json) records seconds per command and its
-optional route. CI assigns the longest commands first to the least-loaded of six runners.
+[`browser-checks.json`](../.github/ci/browser-checks.json) records seconds per command, its
+optional route and any nested fixture paths. List a nested fixture under every group that uses it.
+Leave shared infrastructure and inputs also consumed by C# outside those lists so that CI runs
+the full suites for those changes. CI assigns the longest commands first to the least-loaded of six runners.
 Player walking runs independently from the preview parity checks. Locally, `npm run test:player-parity` runs both.
 Each group retains logs, screenshots and measured durations in `browser-seconds.tsv`.
 Update the catalog with representative full-run timings when the workload changes.
@@ -237,7 +240,7 @@ filling each runner by total class duration. The format
 checks run once alongside project-format validation. EF migration checks run once on the first
 server runner. Each runner verifies its TRX against its selected cases. All three runners must report
 the same partition digest. Full runs always exercise every shard. PRs also exercise every shard for
-changes outside documentation and web unit tests. See the [server guide](../apps/server/README.md#toolchain-and-checks).
+changes outside documentation, web unit tests and registered frontend browser fixtures. See the [server guide](../apps/server/README.md#toolchain-and-checks).
 
 The check job has no package-write permission. After a successful push or manual run on
 `dev` or `main`, and after the web, native compatibility and server jobs pass, a separate
