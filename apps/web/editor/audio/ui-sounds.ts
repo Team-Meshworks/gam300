@@ -64,6 +64,32 @@ export function leaveWithUiSound(name: UiSound, href: string) {
   window.setTimeout(() => location.assign(href), leaveDelayMs);
 }
 
+// Kept for the next page: a sound that has not loaded yet would be cut off by leaving
+const arrivalKey = "spatia-ui-sound-on-arrival";
+
+// For pages that leave straight away, the page they open plays the sound once it loads
+export function leaveWithUiSoundOnArrival(name: UiSound, href: string) {
+  try {
+    sessionStorage.setItem(arrivalKey, name);
+  } catch {
+    // Without storage the sound can only start here, which is still better than none
+    playUiSound(name);
+  }
+  location.assign(href);
+}
+
+// Call once from a page entry; plays what the previous page left for it, only once
+export function playUiSoundOnArrival() {
+  let name: string | null;
+  try {
+    name = sessionStorage.getItem(arrivalKey);
+    sessionStorage.removeItem(arrivalKey);
+  } catch {
+    return;
+  }
+  if (name !== null && Object.hasOwn(sounds, name)) playUiSound(name as UiSound);
+}
+
 export function leaveLinkWithUiSound(name: UiSound, event: MouseEvent<HTMLAnchorElement>) {
   // These open a new tab or window, this page stay so the link can do its normal thing
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;

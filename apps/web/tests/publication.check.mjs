@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { launchBrowser } from "./browser-security.mjs";
 
 const server = await createServer({
-  configFile: false,
+  configFile: fileURLToPath(new URL("../vite.config.ts", import.meta.url)),
+  mode: "browser-check",
   cacheDir: "test-results/vite-publication-fixture",
-  root: fileURLToPath(new URL("../editor", import.meta.url)),
   server: { host: "127.0.0.1", port: 0 },
   logLevel: "silent",
 });
@@ -357,6 +357,21 @@ try {
   await restoreStorage();
   // A confirmed modal publication must leave without its own pending guard blocking navigation
   outcome = "saved";
+  // Record each sound that really starts, and on which page, across the redirect to Home
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      const name = new URL(this.src).pathname
+        .split("/")
+        .pop()
+        .replace(/-[\w-]{8}\.wav$/, ".wav");
+      return play.call(this).then(() => {
+        const heard = JSON.parse(sessionStorage.getItem("sounds") ?? "[]");
+        heard.push(`${location.pathname} ${name}`);
+        sessionStorage.setItem("sounds", JSON.stringify(heard));
+      });
+    };
+  });
   // Finish the preceding storage-failure scenario before testing a fresh modal
   page.once("dialog", (dialog) => dialog.accept());
   await page.goto(`${origin}${publicationFixture}?screen=publish-dialog&projectId=${projectId}`);
@@ -371,6 +386,14 @@ try {
     blockedSuccess,
     false,
     "A verified publication must not trigger an unsaved-work prompt",
+  );
+  // The popup leaves at once, so Home plays the success sound after arriving, and only once
+  await page.waitForFunction(() => sessionStorage.getItem("sounds") !== null);
+  await page.waitForTimeout(300);
+  assert.deepEqual(
+    await page.evaluate(() => JSON.parse(sessionStorage.getItem("sounds"))),
+    ["/home publish-success.wav"],
+    "A Creator's publish plays its success sound on Home",
   );
   assert.deepEqual(pageErrors, []);
   console.log(
