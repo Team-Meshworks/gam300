@@ -17,7 +17,7 @@ type Props = {
   menuClassName?: string;
   leading?: ReactNode;
   trailing?: ReactNode;
-  footerLink?: { label: string; href: string };
+  footerLink?: { label: string; href: string; target?: "_blank" } | undefined;
 };
 
 // Keep menus in the top layer so dialog clipping cannot hide their options
@@ -41,7 +41,12 @@ export function Select({
   const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
-  const [position, setPosition] = useState({ top: 0, left: 0, width: 0, maxHeight: 200 });
+  const [position, setPosition] = useState({
+    top: 0,
+    left: 0,
+    width: 0,
+    maxHeight: 200,
+  });
 
   function expand() {
     if (disabled || options.length === 0) {
@@ -221,7 +226,9 @@ export function Select({
         onClick={() => (open ? setOpen(false) : expand())}
       >
         {leading}
-        <span>{options.find((option) => option.value === value)?.label ?? placeholder}</span>
+        <span data-control-label>
+          {options.find((option) => option.value === value)?.label ?? placeholder}
+        </span>
         <UiIcon icon={chevronDown} width={16} height={16} aria-hidden="true" />
       </button>
       {trailing}
@@ -244,6 +251,7 @@ export function Select({
             <button
               id={`${id}-${index}`}
               key={option.value}
+              value={option.value}
               type="button"
               role="option"
               tabIndex={-1}
@@ -253,7 +261,7 @@ export function Select({
               onPointerMove={() => setActive(index)}
               onClick={() => choose(index)}
             >
-              {option.label}
+              <span data-control-label>{option.label}</span>
               {showSelectedIcon && value === option.value && (
                 <UiIcon icon={check} width={16} height={16} aria-hidden="true" />
               )}
@@ -264,6 +272,8 @@ export function Select({
           <div className="sp-select-footer">
             <a
               href={footerLink.href}
+              target={footerLink.target}
+              rel={footerLink.target ? "noopener noreferrer" : undefined}
               onKeyDown={(event) => {
                 if (event.key === "Escape" || (event.key === "Tab" && event.shiftKey)) {
                   event.preventDefault();
