@@ -35,6 +35,7 @@ const allowedIds = new Set([
   "sample-coast-video-v1",
   "test-room-v1",
   "test-crate-v1",
+  "trigger-crate-v1",
   "sample-snowglobe-v1",
   "library-untitled-v1",
   "test-room-module-v1",
@@ -83,6 +84,7 @@ type Entry = {
     max: readonly [number, number, number];
   };
   displayRole?: "physical" | "digital";
+  nonBlocking?: true;
   displayTop?: number;
   displaySurface?: {
     position: readonly [number, number, number];
@@ -92,6 +94,8 @@ type Entry = {
   };
   access: string;
   category: string;
+  // Optional era/theme tags, matching the limits the server applies to imported assets
+  tags?: readonly string[];
   durationSeconds?: number;
 };
 
@@ -124,6 +128,12 @@ export function assetCataloguePlugin(): Plugin {
       typeof entry.category !== "string" ||
       !entry.category.trim() ||
       (entry.placement !== undefined && entry.placement !== "bottom-center") ||
+      (entry.tags !== undefined &&
+        (!Array.isArray(entry.tags) ||
+          entry.tags.length > 10 ||
+          !entry.tags.every(
+            (tag) => typeof tag === "string" && tag.trim() !== "" && tag.length <= 40,
+          ))) ||
       (entry.thumbnail === null && entry.thumbnailMode !== "generated")
     ) {
       throw new Error("Invalid or non-development catalogue entry: " + entry.assetId);
@@ -148,6 +158,9 @@ export function assetCataloguePlugin(): Plugin {
       (!Number.isFinite(entry.durationSeconds) || entry.durationSeconds! <= 0)
     ) {
       throw new Error("Invalid audio duration: " + entry.assetId);
+    }
+    if (entry.nonBlocking !== undefined && (entry.kind !== "model" || entry.nonBlocking !== true)) {
+      throw new Error("Invalid non-blocking flag: " + entry.assetId);
     }
     if (entry.displayRole !== undefined) {
       if (entry.kind !== "model" || !["physical", "digital"].includes(entry.displayRole)) {
@@ -285,6 +298,8 @@ export function assetCataloguePlugin(): Plugin {
             JSON.stringify(entry.durationSeconds) +
             ",category:" +
             JSON.stringify(entry.category) +
+            ",tags:" +
+            JSON.stringify(entry.tags) +
             ",sha256:" +
             JSON.stringify(entry.sha256) +
             ",url:model" +
@@ -293,6 +308,8 @@ export function assetCataloguePlugin(): Plugin {
             index +
             ",displayRole:" +
             JSON.stringify(entry.displayRole) +
+            ",nonBlocking:" +
+            JSON.stringify(entry.nonBlocking) +
             ",displayTop:" +
             JSON.stringify(entry.displayTop) +
             ",displaySurface:" +

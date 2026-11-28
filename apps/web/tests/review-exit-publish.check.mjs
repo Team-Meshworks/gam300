@@ -14,6 +14,7 @@ const project = "11111111-1111-4111-8111-111111111111",
   actor = "22222222-2222-4222-8222-222222222222",
   submission = "55555555-5555-4555-8555-555555555555",
   stamp = "2026-11-02T01:00:00Z";
+const projectPath = `/api/v1/projects/${project}`;
 const document = JSON.parse(
   await readFile(new URL("../shared/project/fixtures/m1-project.json", import.meta.url), "utf8"),
 );
@@ -37,6 +38,10 @@ let reviews = [],
   saveDenied = false,
   historyUnavailable = true;
 let approvalLost = false;
+let reviewReplyToLose = 0;
+let eligibilityUnavailable = false;
+let projectReads = 0;
+const reviewRequests = [];
 let legacyFound = false;
 let sessionActor = actor;
 try {
@@ -83,7 +88,9 @@ try {
             revision: b.expectedRevision,
             createdAt: stamp,
           };
-        reviews.push(row);
+        reviewRequests.push(b);
+        if (!reviews.some((review) => review.id === row.id)) reviews.push(row);
+        if (reviewRequests.length === reviewReplyToLose) return route.abort();
         return reply(row, 201);
       }
       return historyUnavailable
@@ -142,18 +149,21 @@ try {
         decisions,
         nextCursor: null,
       });
-    if (path.endsWith("/" + project))
+    if (path === projectPath && req.method() === "GET") {
+      projectReads++;
+      if (eligibilityUnavailable) return reply({ code: "unavailable" }, 503);
       return reply({
         projectId: project,
         revision: 7,
         document,
         permissions: { canEdit: true, canManage: true, canPublish: true },
       });
+    }
     return reply({ code: "not_found" }, 404);
   });
-  async function open() {
-    await page.goto(origin + "/tests/review-exit-fixture.html");
-    const d = page.getByRole("dialog", { name: "Review submission" });
+  async function open(history = false) {
+    await page.goto(origin + "/tests/review-exit-fixture.html" + (history ? "?history" : ""));
+    const d = page.getByRole("dialog", { name: history ? "Reviews" : "Review submission" });
     await d.waitFor();
     return d;
   }
@@ -174,38 +184,85 @@ try {
     });
     return open();
   }
-  let d = await open();
+  let d = await open(true);
   const retryHistory = d.getByRole("button", { name: "Retry loading reviews" });
   await retryHistory.waitFor();
   historyUnavailable = false;
   await retryHistory.click();
   await d.getByText("No reviews yet.").waitFor();
   assert.equal(await retryHistory.count(), 0);
-  await d.getByLabel("Your review").fill("Saved only");
-  await d.getByRole("button", { name: "Save review" }).click();
+  await d.getByRole("button", { name: "Add Reviews" }).click();
+  await d.getByLabel("New review").fill("Discard this staged review");
+  await d.getByLabel("New review").press("Enter");
+  assert.equal(reviews.length, 0, "Enter stages feedback without saving it");
+  await d.getByRole("button", { name: "Cancel", exact: true }).click();
+  await d.waitFor({ state: "hidden" });
+  assert.equal(reviews.length, 0, "Cancel discards staged feedback");
+  d = await open(true);
+  for (const text of ["Saved only", "Second saved review"]) {
+    await d.getByRole("button", { name: "Add Reviews" }).click();
+    await d.getByLabel("New review").fill(text);
+    await d.getByLabel("New review").press("Enter");
+  }
+  assert.equal(reviews.length, 0);
+  reviewReplyToLose = 2;
+  await d.getByRole("button", { name: "Save Changes" }).click();
+  await d.getByRole("button", { name: "Retry same request" }).click();
+  await d.waitFor({ state: "hidden" });
+  assert.equal(reviewRequests.length, 3);
+  assert.equal(reviewRequests[1].reviewId, reviewRequests[2].reviewId);
+  assert.notEqual(reviewRequests[0].reviewId, reviewRequests[2].reviewId);
   await page.waitForFunction(() => document.body.dataset.saved === "yes");
-  assert.equal(reviews.length, 1);
+  assert.equal(reviews.length, 2);
   assert.equal(decisions.length, 0);
   assert.equal(publishes.length, 0);
+
+  eligibilityUnavailable = true;
+  const readsBeforeEligibility = projectReads;
   d = await open();
-  await d.getByText("Saved only", { exact: true }).waitFor();
+  const retryEligibility = d.getByRole("button", { name: "Retry submission check", exact: true });
+  const approve = d.getByRole("button", { name: "Approve to publish", exact: true });
+  await d.getByRole("alert").waitFor();
+  await retryEligibility.waitFor();
+  assert.equal(projectReads - readsBeforeEligibility, 1);
+  assert.equal(await approve.isDisabled(), true, "A failed eligibility read blocks approval");
+  assert.equal(await d.getByRole("img", { name: /QR code/i }).count(), 0);
+  eligibilityUnavailable = false;
+  const retriedEligibility = page.waitForResponse(
+    (response) =>
+      response.request().method() === "GET" &&
+      new URL(response.url()).pathname === projectPath &&
+      response.ok(),
+  );
+  void retriedEligibility.catch(() => {});
+  await retryEligibility.click();
+  await retriedEligibility;
+  await approve.and(page.locator(":enabled")).waitFor();
+  assert.equal(await retryEligibility.count(), 0);
+  assert.equal(await d.getByRole("alert").count(), 0);
+  assert.equal(projectReads - readsBeforeEligibility, 2);
+  assert.equal(decisionRequests.length, 0, "Checking eligibility never submits a decision");
+  assert.equal(publishes.length, 0, "Checking eligibility never publishes");
+
+  assert.equal(await d.getByText("Saved only", { exact: true }).count(), 0);
   await d.getByLabel("Your review").fill("Keep this unsaved review");
   saveDenied = true;
   await d.getByRole("button", { name: "Save review" }).click();
   await d.getByRole("alert").waitFor();
   assert.equal(await d.getByText("Saved only", { exact: true }).count(), 0);
-  await d.getByRole("button", { name: "Retry loading reviews" }).click();
-  await d.getByText("Saved only", { exact: true }).waitFor();
+  assert.equal(await d.getByRole("button", { name: "Retry loading reviews" }).count(), 0);
   assert.equal(await d.getByLabel("Your review").inputValue(), "Keep this unsaved review");
   saveDenied = false;
   await d.getByLabel("Your review").fill("");
   d = await open();
   await d.getByLabel("Your review").fill("Approved for the student to publish");
-  assert.equal(await d.getByRole("button", { name: "Approve and publish" }).count(), 0);
   approvalLost = true;
-  await d.getByRole("button", { name: "Approve", exact: true }).click();
+  await d.getByRole("button", { name: "Approve to publish", exact: true }).click();
   await d.getByRole("button", { name: "Retry same request" }).click();
-  await d.getByText("Approval saved. The student can now publish the approved revision.").waitFor();
+  await d
+    .locator(".sp-review-subtitle")
+    .filter({ hasText: / · Approved$/ })
+    .waitFor();
   assert.equal(decisions.length, 1);
   assert.equal(publishes.length, 0, "An approval retry never creates a publication");
   assert.deepEqual(decisionRequests[0], decisionRequests[1]);
@@ -359,7 +416,12 @@ try {
       .getByRole("alert")
       .filter({ hasText: /approval.*saved.*publication.*(?:reject|not publish)/i })
       .waitFor();
-    await d.getByText(intent.feedback, { exact: true }).waitFor();
+    assert.equal(
+      decisions[0].feedback,
+      intent.feedback,
+      "Saved approval feedback remains in review history",
+    );
+    assert.equal(await d.getByText(intent.feedback, { exact: true }).count(), 0);
     assert.equal(await d.getByRole("button", { name: "Retry loading reviews" }).count(), 0);
     assert.equal(decisions.length, 1, "The approval is recorded once");
     assert.equal(decisionRequests.length, 1);
@@ -373,7 +435,12 @@ try {
     await page.reload();
     d = page.getByRole("dialog", { name: "Review submission" });
     await d.waitFor();
-    await d.getByText(intent.feedback, { exact: true }).waitFor();
+    assert.equal(
+      decisions[0].feedback,
+      intent.feedback,
+      "Saved approval feedback remains in review history",
+    );
+    assert.equal(await d.getByText(intent.feedback, { exact: true }).count(), 0);
     assert.equal(await d.getByRole("button", { name: "Retry same request" }).count(), 0);
     assert.equal(decisionRequests.length, 1, "Reload must not repeat approval");
     assert.equal(publishes.length, 1, "Reload must not repeat publication");

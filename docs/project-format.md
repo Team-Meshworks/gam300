@@ -6,7 +6,7 @@ before replacing an open project. Released-format migration is a separate operat
 
 The wire models are defined in
 [TypeScript](../apps/web/shared/project/project-content.ts) and
-[C#](../apps/server/Spatia.ProjectFormat/IAuthoredProject.cs). The
+[C#](../apps/server/Spatia.ProjectFormat/Documents/IAuthoredProject.cs). The
 [two-scene example](../apps/web/shared/project/fixtures/m2-project.json) exercises the
 complete vocabulary. Its media IDs are synthetic validation fixtures
 
@@ -141,10 +141,6 @@ The C# library and checks use the .NET framework libraries without extra package
 The browser recovery checks also exercise version-2 IndexedDB round trips, recovered
 undo/redo and rejection of preview features absent from the current player
 
-## Earlier scene-authoring files
-
-The browser's explicit **Import older scene file** action converts the former extended version-1 scene format to canonical version 2. Normal Open and server validation remain strict. Missing environment assets require an author choice; unsupported limits are rejected, never truncated. The original file is not overwritten, and old undo history is not imported. See [scene authoring](scene-authoring.md) for starting-camera and browser-backup compatibility behavior.
-
 ## Scene interaction navigation
 
 The incremental WHEN/DO editor also supports `navigate-scene` with a `sceneId`
@@ -152,6 +148,10 @@ and `move-to-viewpoint` with a `viewpointId`. Scene destinations must exist in t
 project; viewpoints must belong to the interaction's scene. References compare
 UUIDs case-insensitively and retain their authored spelling. These are separate
 from the v2 content-rule `navigateScene` and `moveCamera` variants.
+
+`visitor-touch` targets a hotspot like `visitor-clicks-hotspot`, but fires when the
+visitor's walking body first intersects the rendered bounds of that hotspot's object.
+Contacts re-arm after the visitor steps away; hidden objects cannot trigger it.
 
 Scene navigation enters the destination's configured starting camera and runs its
 scene-start interactions. Moving to a viewpoint immediately applies its position,

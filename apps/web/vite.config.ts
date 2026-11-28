@@ -4,6 +4,8 @@ import { defineConfig, loadEnv } from "vite";
 import { assetCataloguePlugin } from "./asset-catalogue-plugin.ts";
 import { accountDevelopmentServer, unavailableAccountApi } from "./account-dev-server.ts";
 
+const threeCoreChunk = { name: "three-core", test: /[\\/]three[\\/]build[\\/]three\.core\.js$/ };
+
 export default defineConfig(({ command, mode }) => {
   const webDirectory = fileURLToPath(new URL(".", import.meta.url));
   const accountServer =
@@ -12,7 +14,8 @@ export default defineConfig(({ command, mode }) => {
       : {};
   return {
     appType: "mpa",
-    server: accountServer,
+    server:
+      mode === "browser-check" ? { ...accountServer, hmr: false, watch: null } : accountServer,
     preview: accountServer,
     root: fileURLToPath(new URL("./editor", import.meta.url)),
     plugins: [
@@ -55,6 +58,12 @@ export default defineConfig(({ command, mode }) => {
         },
       },
     ],
+    worker: {
+      format: "es",
+      rolldownOptions: {
+        output: { codeSplitting: { groups: [threeCoreChunk] } },
+      },
+    },
     build: {
       assetsInlineLimit: 0,
       outDir: "../dist/editor",
@@ -70,7 +79,7 @@ export default defineConfig(({ command, mode }) => {
           codeSplitting: {
             groups: [
               { name: "project-format", test: /[\\/]shared[\\/]project[\\/]/ },
-              { name: "three-core", test: /[\\/]three[\\/]build[\\/]three\.core\.js$/ },
+              threeCoreChunk,
               { name: "react", test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
             ],
           },

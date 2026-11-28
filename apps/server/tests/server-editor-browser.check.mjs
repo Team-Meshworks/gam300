@@ -1,32 +1,9 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { sceneNameInput } from "../../web/tests/authoring-project-fixture.mjs";
 
-// Called inside the existing disposable HTTPS/PostgreSQL fixture. Only static editor
-// files are built into its private static directory; login, reads, saves and
-// conflicts use the real API. No asset bodies cross Playwright's DevTools pipe.
-export async function checkServerEditor(
-  browser,
-  origin,
-  accounts,
-  build,
-  webRoot,
-  editorDirectory,
-) {
-  const built = await build({
-    configFile: webRoot + "vite.config.ts",
-    logLevel: "silent",
-    build: { write: true, outDir: editorDirectory, emptyOutDir: false },
-  });
-  const output = (Array.isArray(built) ? built[0] : built).output;
-  const largest = output
-    .filter((file) => file.type === "asset" && file.fileName.endsWith(".glb"))
-    .sort((a, b) => Buffer.byteLength(b.source) - Buffer.byteLength(a.source))[0];
-  assert.ok(largest, "The actual catalogue must be present in the editor build");
-  const asset = {
-    path: "/" + largest.fileName,
-    bytes: Buffer.byteLength(largest.source),
-    sha256: createHash("sha256").update(largest.source).digest("hex"),
-  };
+// The disposable HTTPS/PostgreSQL fixture serves a process-shared, read-only editor build.
+// Login, reads, saves and conflicts use the real API. No asset bodies cross Playwright's DevTools pipe.
+export async function checkServerEditor(browser, origin, accounts, asset) {
   const contexts = [];
   const open = async (account, verifyTransport = false) => {
     const context = await browser.newContext({ ignoreHTTPSErrors: true });
@@ -95,49 +72,31 @@ export async function checkServerEditor(
   };
   try {
     const page = await open(accounts[0], true);
-    await page
-      .getByLabel("Scene name", { exact: true })
-      .fill("SCRUM-67 actual editor save");
-    await page
-      .getByRole("button", { name: "Rename scene", exact: true })
-      .click();
+    await (await sceneNameInput(page)).fill("SCRUM-67 actual editor save");
+    await (await sceneNameInput(page)).press("Enter");
     await page.locator('.save-state[data-state="saved"]').waitFor();
     const fresh = await open(accounts[0]);
     assert.equal(
-      await fresh.getByLabel("Scene name", { exact: true }).inputValue(),
+      await (await sceneNameInput(fresh)).inputValue(),
       "SCRUM-67 actual editor save",
     );
     // The second authenticated editor creates a real revision conflict in the first.
-    await fresh
-      .getByLabel("Scene name", { exact: true })
-      .fill("Another editor's saved revision");
-    await fresh
-      .getByRole("button", { name: "Rename scene", exact: true })
-      .click();
+    await (await sceneNameInput(fresh)).fill("Another editor's saved revision");
+    await (await sceneNameInput(fresh)).press("Enter");
     await fresh.locator('.save-state[data-state="saved"]').waitFor();
-    await page
-      .getByLabel("Scene name", { exact: true })
-      .fill("Keep these conflicting edits");
-    await page
-      .getByRole("button", { name: "Rename scene", exact: true })
-      .click();
-    await page
-      .getByRole("alert")
-      .filter({ hasText: "Another revision" })
-      .waitFor();
-    await page.getByLabel("Project options", { exact: true }).click();
-    await page.getByRole("button", { name: "Log Out", exact: true }).click();
-    await page
-      .getByRole("button", { name: "Exit", exact: true })
-      .click();
+    await (await sceneNameInput(page)).fill("Keep these conflicting edits");
+    await (await sceneNameInput(page)).press("Enter");
+    await page.getByRole("alert").filter({ hasText: "Another revision" }).waitFor();
+    await page.getByRole("button", { name: "Leave editor", exact: true }).click();
+    await page.getByRole("button", { name: "Exit", exact: true }).click();
     await page.getByRole("dialog").getByRole("alert").waitFor();
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByRole("button", { name: "Keep editing", exact: true }).click();
     assert.equal(
-      await page.getByLabel("Scene name", { exact: true }).inputValue(),
+      await (await sceneNameInput(page)).inputValue(),
       "Keep these conflicting edits",
     );
     console.log(
-      "actual editor + PostgreSQL: autosave, fresh authenticated reopen, concurrent conflict and blocked logout passed",
+      "actual editor + PostgreSQL: autosave, fresh authenticated reopen, concurrent conflict and blocked departure passed",
     );
   } finally {
     await Promise.all(contexts.map((context) => context.close()));

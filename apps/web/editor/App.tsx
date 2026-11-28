@@ -1,8 +1,17 @@
+import { useEffectEvent } from "react";
 import { environmentObject } from "../shared/project/selection-transform";
 import { AudioLibrary, type AudioLibraryMode } from "./ui/AudioLibrary";
 import { ExhibitPopups } from "./ui/ExhibitPopups";
 import type { ContentObject } from "../shared/project/project-content";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   isStarterRoomEnvironment,
   isRoomModel,
@@ -12,13 +21,16 @@ import {
 import { HOTSPOT_ASSET, HOTSPOT_ASSET_ID } from "../shared/asset-runtime/hotspot";
 import type { SceneObject, Vector3Tuple } from "../shared/project/scene-object";
 import type { HotspotDropTarget, ProjectHotspot, Transform } from "../shared/project/project-types";
-import { missingProjectCapabilities } from "../shared/project/project-capabilities";
+import { StudentPreview } from "./StudentPreview";
+import { playbackIssue, type PlayerSnapshot } from "../shared/player/player-snapshot";
+import type { CameraPose } from "../shared/project/project-types";
 import { playUiSound, setUiSoundVolume } from "./audio/ui-sounds";
 import type { createDocumentStore } from "./document-store";
 import {
   handleDeleteShortcut,
   handleHistoryShortcut,
   handleObjectShortcut,
+  handleSaveShortcut,
   isTextEditingTarget,
 } from "./history-shortcuts";
 import type { NavigationTool, ViewportStatus } from "./graphics/scene";
@@ -29,6 +41,7 @@ import { createInteractionHandler, type Interaction } from "./interaction/intera
 import { DisplayEditor } from "./ui/DisplayEditor";
 import { Button } from "../shared/ui/Button";
 import { BottomBar } from "./ui/BottomBar";
+import { belongsInAssetPicker, type AssetPickerMode } from "./ui/asset-selection";
 import { ContentEditor, type ContentKind, type ExhibitFields } from "./ui/ContentEditor";
 import { PreviewTargets } from "./ui/PreviewTargets";
 import { SettingsPanel } from "./ui/SettingsPanel";
@@ -48,6 +61,7 @@ const EMPTY_HOTSPOTS: readonly ProjectHotspot[] = Object.freeze([]);
 export type ServerEditorSession = {
   assets: readonly CatalogueAsset[];
   selectionAssets: readonly CatalogueAsset[];
+  refreshCatalogue?: () => Promise<void>;
   store: ReturnType<typeof createDocumentStore>;
   title: string;
   dirty: boolean;
@@ -60,7 +74,10 @@ export type ServerEditorSession = {
   openServerVersion: () => void;
   logout: () => void;
   publish?: () => void;
+  publishLabel?: "Request approval" | "Awaiting approval" | "Publish";
+  publishDisabled?: boolean;
   importFile: (file: File) => Promise<void>;
+  recoverImport?: () => void;
 };
 
 function countSceneRules(
@@ -81,7 +98,35 @@ function removalNotice(label: string, removedRules: number): string {
     : `${label}. Undo restores it.`;
 }
 
-export function App({ server }: { server: ServerEditorSession }) {
+function createThumbnailCache(assets: readonly CatalogueAsset[]) {
+  let snapshot = new Map<string, string>();
+  for (const asset of assets) {
+    if (asset.thumbnail) snapshot.set(asset.id, asset.thumbnail);
+  }
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: (): ReadonlyMap<string, string> => snapshot,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set(id: string, url: string) {
+      if (snapshot.get(id) === url) return;
+      snapshot = new Map(snapshot).set(id, url);
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+export function App({
+  server,
+  readOnlyPreview = false,
+}: {
+  server: ServerEditorSession;
+  readOnlyPreview?: boolean;
+}) {
   const { assets, selectionAssets, store } = server;
   const editorAssets = useMemo(() => [...assets, HOTSPOT_ASSET], [assets]);
   const assetKinds = useMemo(
@@ -118,6 +163,8 @@ export function App({ server }: { server: ServerEditorSession }) {
     objectId: string;
     kind: ContentKind;
   } | null>(null);
+  // Start inside the scene, the overview button switch to the orbit camera
+  const [view, setView] = useState<CameraView>("first");
   const [pendingTextDraft, setPendingText] = useState<{
     objectId: string;
     before: SceneObject;
@@ -135,23 +182,42 @@ export function App({ server }: { server: ServerEditorSession }) {
       ? { objectId: pendingText.objectId, component }
       : undefined;
   }, [pendingText]);
-  const [previewPicker, setPreviewPicker] = useState<"rooms" | "assets" | null>(null);
-  const [generatedThumbnails, setGeneratedThumbnails] = useState<Record<string, string>>({});
-  const onThumbnail = useCallback((id: string, url: string) => {
-    setGeneratedThumbnails((previous) => ({ ...previous, [id]: url }));
-  }, []);
+  const [previewPicker, setPreviewPicker] = useState<AssetPickerMode | null>(null);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [placingAssetId, setPlacingAssetId] = useState<string | null>(null);
+  const usingPlacement = !!dragging || !!placingAssetId;
+  const thumbnailCache = useMemo(() => createThumbnailCache(editorAssets), [editorAssets]);
+  const thumbnails = useSyncExternalStore(thumbnailCache.subscribe, thumbnailCache.getSnapshot);
+  const [sceneThumbnails, setSceneThumbnails] = useState<ReadonlySet<string>>(() => new Set());
+  const requestThumbnail = useCallback(
+    (id: string) => {
+      if (!thumbnailCache.getSnapshot().has(id))
+        setSceneThumbnails((previous) => (previous.has(id) ? previous : new Set(previous).add(id)));
+    },
+    [thumbnailCache],
+  );
+  const requestedThumbnails = previewPicker ? null : sceneThumbnails;
   useEffect(() => {
-    if (!previewPicker) return;
+    if (usingPlacement) return;
+    const missing = editorAssets.filter(
+      (asset) =>
+        !asset.thumbnail &&
+        !thumbnailCache.getSnapshot().has(asset.id) &&
+        (previewPicker
+          ? belongsInAssetPicker(asset, previewPicker, editorAssets)
+          : requestedThumbnails?.has(asset.id)),
+    );
+    if (!missing.length) return;
     let disposed = false;
     let cleanup: (() => void) | undefined;
     void import("./graphics/library-previews")
-      .then(({ generateLibraryPreviews }) => {
+      .then(({ generateLibraryPreviews, editorModelCache }) => {
         if (!disposed)
           cleanup = generateLibraryPreviews(
-            editorAssets.filter((asset) =>
-              previewPicker === "rooms" ? asset.kind === "environment" : asset.kind === "model",
-            ),
-            onThumbnail,
+            previewPicker ? missing : missing.map((asset) => ({ ...asset, sceneLighting: true })),
+            thumbnailCache.set,
+            false,
+            editorModelCache,
           );
       })
       .catch(() => {
@@ -161,26 +227,41 @@ export function App({ server }: { server: ServerEditorSession }) {
       disposed = true;
       cleanup?.();
     };
-  }, [editorAssets, onThumbnail, previewPicker]);
-  const thumbnailFor = (id: string) =>
-    editorAssets.find((asset) => asset.id === id)?.thumbnail ?? generatedThumbnails[id];
+  }, [editorAssets, thumbnailCache, previewPicker, requestedThumbnails, usingPlacement]);
+  const thumbnailFor = (id: string) => thumbnails.get(id);
   const [status, setStatus] = useState<ViewportStatus>("loading");
   const [attempt, setAttempt] = useState(0);
-  const [dragging, setDragging] = useState<string | null>(null);
   const [audioLibrary, setAudioLibrary] = useState<AudioLibraryMode | null>(null);
-  const [placingAssetId, setPlacingAssetId] = useState<string | null>(null);
+  const refreshLibrary = useEffectEvent(() => {
+    void server.refreshCatalogue?.();
+  });
+  useEffect(() => {
+    if (previewPicker || audioLibrary || contentEdit) refreshLibrary();
+  }, [previewPicker, audioLibrary, contentEdit]);
+  const placementVersion = useRef(0);
+  const pendingPlacement = useRef<{
+    assetId: string;
+    before: ReturnType<typeof store.getSnapshot>;
+    ready: Promise<boolean>;
+  } | null>(null);
+  const cancelPlacement = useCallback(() => {
+    placementVersion.current++;
+    pendingPlacement.current = null;
+    setPlacingAssetId(null);
+  }, []);
   const [showExhibitTools, setShowExhibitTools] = useState(false);
 
   useEffect(() => {
     function cancel(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        setPlacingAssetId(null);
+        cancelPlacement();
+        if (pendingTextDraft) setView((current) => (current === "third" ? "first" : current));
         setPendingText(null);
       }
     }
     window.addEventListener("keydown", cancel);
     return () => window.removeEventListener("keydown", cancel);
-  }, []);
+  }, [cancelPlacement, pendingTextDraft]);
   const [feedback, setFeedback] = useState({ text: "", sequence: 0 });
   const notice = feedback.text;
   const [error, setError] = useState("");
@@ -203,9 +284,15 @@ export function App({ server }: { server: ServerEditorSession }) {
   }, [feedback.sequence]);
   const [viewCamera, setViewCamera] = useState<ViewpointCamera | null>(null);
   const viewCameraRef = useRef<ViewpointCamera | null>(null);
+  const [previewSnapshot, setPreviewSnapshot] = useState<PlayerSnapshot | null>(null);
+  const restoreCamera = useRef<CameraPose | null>(null);
   const receiveCamera = useCallback((camera: ViewpointCamera | null) => {
     viewCameraRef.current = camera;
     setViewCamera(camera);
+    if (camera && restoreCamera.current) {
+      camera.show(restoreCamera.current);
+      restoreCamera.current = null;
+    }
   }, []);
   useEffect(() => {
     if (pendingText) viewCamera?.locate(pendingText.objectId);
@@ -241,11 +328,9 @@ export function App({ server }: { server: ServerEditorSession }) {
   const selectedObject = roomSelected
     ? environmentObject(projectScene)
     : objects.find((object) => object.id === selection);
-  const visitor = modeState?.mode === "visitor";
+  const visitor = previewSnapshot !== null || readOnlyPreview || modeState?.mode === "visitor";
   const mobileDevice = isMobileTouchDevice();
   const [navigationTool, setNavigationTool] = useState<NavigationTool>("select");
-  // Start inside the scene, the overview button switch to the orbit camera
-  const [view, setView] = useState<CameraView>("first");
   const walking = visitor || view === "first";
   const captured = modeState?.captured ?? false;
   const canCapture = modeState?.canCapture ?? true;
@@ -303,17 +388,32 @@ export function App({ server }: { server: ServerEditorSession }) {
   useEffect(() => {
     interactionHandlerRef.current = interactionHandler;
   }, [interactionHandler]);
+  const previewStarted = useRef<ModeManager | null>(null);
+  useEffect(() => {
+    if (!readOnlyPreview || !manager || status !== "ready" || previewStarted.current === manager)
+      return;
+    previewStarted.current = manager;
+    navigation.start();
+    manager.setMode("visitor");
+  }, [readOnlyPreview, manager, navigation, status]);
+  useEffect(
+    () => () => {
+      if (readOnlyPreview) navigation.end();
+    },
+    [readOnlyPreview, navigation],
+  );
+  const previewReady = !readOnlyPreview || modeState?.mode === "visitor";
   // Leaving Preview, replacing the handler or unmounting ends that preview session
   useEffect(() => {
-    if (!visitor) return;
+    if (!readOnlyPreview || !previewReady) return;
     interactionHandler.sceneStarted();
     return () => interactionHandler.reset();
-  }, [visitor, interactionHandler]);
+  }, [readOnlyPreview, interactionHandler, previewReady]);
   const onObjectClick = useCallback((id: string) => {
     interactionHandlerRef.current.objectClicked(id);
   }, []);
   const onSceneUpdate = useCallback((deltaSeconds: number) => {
-    interactionHandlerRef.current.update(deltaSeconds);
+    interactionHandlerRef.current.update(deltaSeconds, viewCameraRef.current?.visitorTouches);
   }, []);
   const onInteractionsChange = useCallback(
     (next: Interaction[]) => {
@@ -331,6 +431,10 @@ export function App({ server }: { server: ServerEditorSession }) {
   useEffect(() => (manager === null ? undefined : manager.subscribe(setModeState)), [manager]);
 
   const { departing } = server;
+  useLayoutEffect(
+    () => cancelPlacement,
+    [activeSceneId, loadGeneration, visitor, departing, viewCamera, cancelPlacement],
+  );
 
   const deleteSelection = useCallback(() => {
     if (visitor) return;
@@ -451,19 +555,19 @@ export function App({ server }: { server: ServerEditorSession }) {
   // Keep keyboard saving on the same path as the menu and its file picker
   useEffect(() => {
     function saveShortcut(event: KeyboardEvent) {
-      if (visitor || event.defaultPrevented || event.isComposing || event.altKey) {
-        return;
-      }
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
-        event.preventDefault();
-        if (server && !event.shiftKey) {
-          if (!departing && project !== null) {
-            void server.save();
-          }
-        } else {
-          document.getElementById(event.shiftKey ? "project-save-as" : "project-save")?.click();
-        }
-      }
+      handleSaveShortcut(
+        event,
+        {
+          save() {
+            if (!server) document.getElementById("project-save")?.click();
+            else if (!departing && project !== null) void server.save();
+          },
+          exportFile() {
+            document.getElementById("project-save-as")?.click();
+          },
+        },
+        visitor,
+      );
     }
     addEventListener("keydown", saveShortcut);
     return () => removeEventListener("keydown", saveShortcut);
@@ -501,6 +605,66 @@ export function App({ server }: { server: ServerEditorSession }) {
     [assets, store, setNotice],
   );
 
+  function preparePlacement(assetId: string) {
+    const adjoining = projectScene?.environmentAssetId && assetKinds.get(assetId) === "environment";
+    const modelId = adjoining
+      ? roomCompanion(
+          selectionAssets,
+          assets.find((asset) => asset.id === assetId),
+        )?.id
+      : assetId;
+    if (!modelId) {
+      setError("An approved room model is required to add an adjoining room.");
+      return;
+    }
+    if (!viewCamera) return;
+    const request = {
+      assetId,
+      before: store.getSnapshot(),
+      ready: viewCamera.prepareAsset(modelId),
+    };
+    pendingPlacement.current = request;
+    return request;
+  }
+
+  async function placeWhenReady(
+    assetId: string,
+    position: Vector3Tuple,
+    target?: HotspotDropTarget,
+    roomId?: string | null,
+  ) {
+    const version = ++placementVersion.current;
+    const request =
+      pendingPlacement.current?.assetId === assetId
+        ? pendingPlacement.current
+        : preparePlacement(assetId);
+    if (!request) return;
+    const ready = await request.ready;
+    if (version !== placementVersion.current) return;
+    if (
+      !ready ||
+      store.getSnapshot() !== request.before ||
+      viewCameraRef.current !== viewCamera ||
+      visitor ||
+      departing ||
+      manager?.getState().mode === "visitor"
+    ) {
+      cancelPlacement();
+      return;
+    }
+    if (
+      (isStarterRoomEnvironment(assets, assetId) ||
+        isRoomModel(assets, assetId) ||
+        (projectScene?.environmentAssetId && assetKinds.get(assetId) === "environment")) &&
+      viewCamera?.isRoomPlacementValid?.(assetId, position) === false
+    ) {
+      if (!placingAssetId) cancelPlacement();
+      return;
+    }
+    const placed = place(assetId, position, target, roomId);
+    if (placed || !placingAssetId) cancelPlacement();
+  }
+
   function place(
     assetId: string,
     position: Vector3Tuple,
@@ -530,7 +694,7 @@ export function App({ server }: { server: ServerEditorSession }) {
       }
       setError("");
       setNotice("Hotspot attached to the selected object");
-      return;
+      return true;
     }
 
     // Room placement uses the environment slot so it survives JSON reconstruction
@@ -556,7 +720,7 @@ export function App({ server }: { server: ServerEditorSession }) {
           setError(added.error);
         }
         setDragging(null);
-        return;
+        return added.ok;
       }
       const changed = store.setEnvironment(assetId);
       if (!changed.ok) setError(changed.error.message);
@@ -566,7 +730,7 @@ export function App({ server }: { server: ServerEditorSession }) {
         playUiSound("assetPlace");
       }
       setDragging(null);
-      return;
+      return changed.ok;
     }
 
     const resolved = viewCamera?.resolvePlacement?.(assetId, position);
@@ -584,6 +748,7 @@ export function App({ server }: { server: ServerEditorSession }) {
     setSelectedId(result.object.id);
     setNotice(`Added ${result.object.name}`);
     playUiSound("assetPlace");
+    return true;
   }
 
   function openContent(kind: ContentKind) {
@@ -630,6 +795,19 @@ export function App({ server }: { server: ServerEditorSession }) {
     [viewCamera, selection],
   );
 
+  if (previewSnapshot) {
+    return (
+      <StudentPreview
+        snapshot={previewSnapshot}
+        onExit={() => {
+          setStatus("loading");
+          setPreviewSnapshot(null);
+          playUiSound("goingBack");
+        }}
+      />
+    );
+  }
+
   return (
     <div
       className={`editor-shell${visitor ? " is-previewing" : ""}${walking ? " is-walking" : ""}`}
@@ -645,72 +823,24 @@ export function App({ server }: { server: ServerEditorSession }) {
         canRedo={canRedo}
         onUndo={store.undo}
         onRedo={store.redo}
-        canPreview={!pendingText && manager !== null && !departing}
+        canPreview={!pendingText && status === "ready" && manager !== null && !departing}
         onPreview={() => {
           const current = store.getSnapshot().project;
-          const unavailable =
-            current === null
-              ? []
-              : missingProjectCapabilities(
-                  current,
-                  new Set([
-                    "appearance",
-                    "multipleScenes",
-                    "content:text",
-                    "content:image",
-                    "content:video",
-                    "content:audio",
-                    "audio:global",
-                    "audio:spatial",
-                    "interaction:play-audio",
-                    "text:placement",
-                    "environment:transform",
-                    "environment:visibility",
-                    "text:style",
-                    "text:bold",
-                    "text:italic",
-                    "text:underline",
-                    "interaction:navigate-scene",
-                    "interaction:move-to-viewpoint",
-                  ]),
-                );
-          const unsupportedDisplay =
-            current?.schemaVersion === 2 &&
-            current.scenes.some((scene) =>
-              scene.objects.some((object) => {
-                const display = assets.find((asset) => asset.id === object.assetId);
-                const content = object.components.filter((component) =>
-                  ["text", "image", "video"].includes(component.type),
-                );
-                return (
-                  content.length > 0 &&
-                  !display?.displaySurface &&
-                  !(
-                    display?.displayRole === "physical" &&
-                    content.every((component) => component.type === "text")
-                  )
-                );
-              }),
-            );
-          if (unavailable.length > 0 || unsupportedDisplay) {
-            // Keep capability paths tied to the saved data so authors can find the blocked feature
-            const reasons = unavailable.map((issue) => `${issue.capability} at ${issue.path}`);
-            if (unsupportedDisplay) {
-              reasons.push("Place text, images and videos on a supported display");
-            }
-            setNotice(
-              `This preview does not support all the scenes and interactions in this project: ${reasons.join("; ")}`,
-            );
+          if (!current) return;
+          const issue = playbackIssue(current);
+          if (issue) {
+            setNotice(issue);
             return;
           }
-          navigation.start();
-          manager?.setMode("visitor");
+          restoreCamera.current = viewCamera?.capture() ?? null;
+          setPreviewSnapshot(structuredClone({ document: current, assets: editorAssets }));
           playUiSound("enterPreview");
-          document.getElementById("viewport")?.focus();
         }}
         onExitPreview={() => {
-          manager?.setMode("editor");
-          navigation.end();
+          if (readOnlyPreview) {
+            manager?.setMode("editor");
+            navigation.end();
+          }
           playUiSound("goingBack");
         }}
         view={view}
@@ -751,7 +881,7 @@ export function App({ server }: { server: ServerEditorSession }) {
           }}
           scenes={
             <Scenes
-              key={`${loadGeneration}:${activeSceneId}:${projectScene?.name}`}
+              key={loadGeneration}
               scenes={project?.scenes ?? []}
               activeSceneId={activeSceneId}
               assets={selectionAssets}
@@ -860,26 +990,26 @@ export function App({ server }: { server: ServerEditorSession }) {
               return;
             }
             reportRuleRemoval(before, "Updated content");
+            setView((current) => (current === "third" ? "first" : current));
             setPendingText(null);
             setShowExhibitTools(true);
           }}
           placingAssetId={placingAssetId}
-          onPlacementCancel={() => setPlacingAssetId(null)}
-          editingEnabled={!departing}
+          onPlacementCancel={cancelPlacement}
+          editingEnabled={!departing && !readOnlyPreview}
+          allowInspection={readOnlyPreview}
           navigationTool={pendingText ? "orbit" : navigationTool}
           view={view}
           status={status}
           attempt={attempt}
           onStatus={setStatus}
-          onThumbnail={onThumbnail}
+          onThumbnail={thumbnailCache.set}
+          requestThumbnail={requestThumbnail}
           onSelect={onSceneSelect}
           onTransform={onTransform}
           onObjectClick={onObjectClick}
           onSceneUpdate={onSceneUpdate}
-          onPlace={(...args) => {
-            place(...args);
-            setPlacingAssetId(null);
-          }}
+          onPlace={placeWhenReady}
           onDragFinish={() => {
             setDragging(null);
           }}
@@ -986,47 +1116,43 @@ export function App({ server }: { server: ServerEditorSession }) {
               onPickerChange={setPreviewPicker}
               assets={selectionAssets.filter((a) => a.kind === "model" || a.kind === "environment")}
               hotspot={HOTSPOT_ASSET}
-              ready={status === "ready"}
+              ready={
+                status === "ready" || (status === "loading" && (!!dragging || !!placingAssetId))
+              }
               thumbnailFor={thumbnailFor}
               onAudio={(mode) => {
-                setPlacingAssetId(null);
+                cancelPlacement();
                 setAudioLibrary(mode);
               }}
-              onAdd={async (assetId) => {
-                const before = store.getSnapshot();
-                const adjoiningRoom =
-                  projectScene?.environmentAssetId && assetKinds.get(assetId) === "environment";
-                const modelId = adjoiningRoom
-                  ? roomCompanion(
-                      selectionAssets,
-                      assets.find((asset) => asset.id === assetId),
-                    )?.id
-                  : assetId;
-                if (!modelId) {
-                  setError("An approved room model is required to add an adjoining room.");
-                  return;
-                }
-                if (!(await viewCamera?.prepareAsset(modelId)) || store.getSnapshot() !== before)
-                  return;
+              onChoose={viewCamera?.preloadAsset}
+              onAdd={(assetId) => {
+                cancelPlacement();
+                const request = preparePlacement(assetId);
+                if (!request) return;
                 setShowExhibitTools(false);
-                // Supplied rooms are complete environment layouts, selected at the scene origin.
                 if (
-                  assetKinds.get(assetId) === "environment" &&
-                  !isStarterRoomEnvironment(assets, assetId) &&
-                  !projectScene?.environmentAssetId
+                  assetId === HOTSPOT_ASSET_ID ||
+                  (assetKinds.get(assetId) === "environment" &&
+                    !isStarterRoomEnvironment(assets, assetId) &&
+                    !projectScene?.environmentAssetId)
                 ) {
-                  setPlacingAssetId(null);
-                  place(assetId, [0, 0, 0]);
+                  void placeWhenReady(assetId, [0, 0, 0]);
                   return;
                 }
-                if (assetId === HOTSPOT_ASSET_ID) {
-                  place(assetId, [0, 0, 0]);
-                  return;
-                }
+                // Arm the next click immediately and validate its world position once geometry is ready
+                const version = placementVersion.current;
                 setPlacingAssetId(assetId);
                 setNavigationTool("select");
+                void request.ready.then((ok) => {
+                  if (
+                    placementVersion.current === version &&
+                    (!ok || store.getSnapshot() !== request.before)
+                  )
+                    cancelPlacement();
+                });
               }}
               onDragChange={(assetId) => {
+                if (assetId !== null) cancelPlacement();
                 if (
                   assetId &&
                   projectScene?.environmentAssetId &&
@@ -1041,17 +1167,15 @@ export function App({ server }: { server: ServerEditorSession }) {
                   return;
                 }
                 setDragging(assetId);
-                if (assetId !== null) {
-                  setPlacingAssetId(null);
-                  setShowExhibitTools(false);
-                }
+                if (assetId !== null) setShowExhibitTools(false);
               }}
               tool={navigationTool}
               onToolChange={(tool) => {
+                cancelPlacement();
                 setView("third");
                 setNavigationTool(tool);
               }}
-              showCameraTools={true}
+              showCameraTools={view === "third"}
             />
           )}
           {mobileDevice && walking && mobileControls !== null && (
@@ -1061,13 +1185,15 @@ export function App({ server }: { server: ServerEditorSession }) {
             <>
               {captured && <span className="crosshair" aria-hidden="true" />}
               <p className="walk-hint">
-                {visitor
-                  ? captured
-                    ? "Preview mode · Left click to interact · Hold Alt for the mouse · Esc to stop"
-                    : `Preview mode · ${canCapture ? "Click the scene" : "Drag"} to look around · WASD to walk · Space to jump`
-                  : captured
-                    ? "Click selects what's under the + · Hold the click to carry it, scroll to push or pull · Hold right click to turn it · Hold Alt for the mouse · Esc to stop"
-                    : `${canCapture ? "Click the scene" : "Drag"} to look around · WASD to walk · Space to jump, double tap to fly · C to go down`}
+                {mobileDevice && !visitor
+                  ? "Use Move and Look to explore · Tap an object to select · Jump twice to fly"
+                  : visitor
+                    ? captured
+                      ? "Preview mode \u00b7 Left click to interact \u00b7 Hold Alt for the mouse \u00b7 Esc to stop"
+                      : `Preview mode \u00b7 ${canCapture ? "Click the scene" : "Drag"} to look around \u00b7 WASD to walk \u00b7 Space to jump`
+                    : captured
+                      ? "Click selects what's under the + \u00b7 Hold the click to carry it, scroll to push or pull \u00b7 Hold right click to turn it \u00b7 Hold Alt for the mouse \u00b7 Esc to stop"
+                      : `${canCapture ? "Click the scene" : "Drag"} to look around \u00b7 WASD to walk \u00b7 Space to jump, double tap to fly \u00b7 C to go down`}
               </p>
             </>
           )}
@@ -1104,7 +1230,7 @@ export function App({ server }: { server: ServerEditorSession }) {
                 sceneId: activeSceneId,
                 generation: loadGeneration,
               });
-              setPlacingAssetId(null);
+              cancelPlacement();
               setDragging(null);
               setView("third");
               return { ok: true, value: true };

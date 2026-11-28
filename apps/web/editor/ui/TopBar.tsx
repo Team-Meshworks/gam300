@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import type { CameraView } from "../graphics/modeManager";
 import type { ServerEditorSession } from "../App";
 import { Icon } from "./Icon";
@@ -6,7 +6,7 @@ import { Icon } from "./Icon";
 type SaveState = "saving" | "failed" | "pending" | "saved";
 
 const saveLabels: Record<SaveState, string> = {
-  saving: "Saving…",
+  saving: "Saving...",
   failed: "Save failed",
   pending: "Not saved",
   saved: "Saved",
@@ -44,6 +44,24 @@ export function TopBar({
   settingsPanel: ReactNode;
   onSettings: () => void;
 }) {
+  const header = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const element = header.current;
+    const shell = element?.closest<HTMLElement>(".editor-shell");
+    if (!element || !shell) return;
+    const update = () =>
+      shell.style.setProperty(
+        "--editor-header-height",
+        `${element.getBoundingClientRect().height}px`,
+      );
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      shell.style.removeProperty("--editor-header-height");
+    };
+  }, []);
   const menu = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
     // Clicking back into the editor closes the project options
@@ -71,7 +89,7 @@ export function TopBar({
         : "saved";
 
   return (
-    <header className="app-header">
+    <header className="app-header" ref={header}>
       <h1 className="sr-only">Spatia</h1>
 
       <div className="project-card" inert={visitor}>
@@ -110,10 +128,11 @@ export function TopBar({
               disabled={busy || session.busy || !ready}
               onClick={() => {
                 closeMenu();
-                document.getElementById("project-import")?.click();
+                if (session.recoverImport) session.recoverImport();
+                else document.getElementById("project-import")?.click();
               }}
             >
-              Import Project File
+              {session.recoverImport ? "Recover Earlier Import" : "Import"}
             </button>
             {session.failed && (
               <button
@@ -139,7 +158,7 @@ export function TopBar({
                 void session.save(true);
               }}
             >
-              Export Project File
+              Export
             </button>
             <button
               type="button"
@@ -150,16 +169,6 @@ export function TopBar({
               }}
             >
               Open Server Version
-            </button>
-            <button
-              type="button"
-              disabled={busy || session.busy}
-              onClick={() => {
-                closeMenu();
-                session.logout();
-              }}
-            >
-              Log Out
             </button>
           </div>
         </details>
@@ -195,7 +204,7 @@ export function TopBar({
           type="button"
           disabled={!canUndo}
           onClick={onUndo}
-          title="Undo (Ctrl+Z / ⌘Z)"
+          title="Undo (Ctrl+Z / âŒ˜Z)"
           aria-keyshortcuts="Control+z Meta+z"
         >
           <Icon name="undo" />
@@ -206,7 +215,7 @@ export function TopBar({
           type="button"
           disabled={!canRedo}
           onClick={onRedo}
-          title="Redo (Ctrl+Y / Ctrl+Shift+Z / ⌘⇧Z)"
+          title="Redo (Ctrl+Y / Ctrl+Shift+Z / âŒ˜â‡§Z)"
           aria-keyshortcuts="Control+y Control+Shift+z Meta+Shift+z"
         >
           <Icon name="redo" />
@@ -253,7 +262,7 @@ export function TopBar({
             className="ui-button pill-button"
             type="button"
             disabled={!canPreview}
-            title="Walk through the scene as a visitor"
+            title="Preview this draft as a visitor"
             onClick={onPreview}
           >
             Preview
@@ -263,11 +272,10 @@ export function TopBar({
           <button
             className="ui-button pill-button is-primary"
             type="button"
-            disabled={!ready || busy}
-            title="Publish this project"
+            disabled={!ready || busy || session.publishDisabled}
             onClick={session.publish}
           >
-            Publish
+            {session.publishLabel ?? "Publish"}
           </button>
         )}
       </div>

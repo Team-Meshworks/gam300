@@ -1,3 +1,4 @@
+export { displayGeometry } from "./display-geometry";
 export { knownRoomGeometry } from "./known-room-geometry";
 
 // Approved 3D categories are shared by filtering and its consuming picker
@@ -24,7 +25,10 @@ export type CatalogueAsset = Readonly<{
     max: readonly [number, number, number];
   }>;
   displayRole?: "physical" | "digital";
+  nonBlocking?: true;
   category?: string;
+  // Shared catalogue tags, such as historical eras, set by whoever imported the asset
+  tags?: readonly string[];
   durationSeconds?: number;
   // Local coordinates after bottom-center model normalization, in metres.
   displayTop?: number;
@@ -39,6 +43,13 @@ export type CatalogueAsset = Readonly<{
 // This geometry has known ten-metre footprints and named walls for adjoining doors.
 export const STARTER_ROOM_SHA256 =
   "121c9d86eefb1961a697a390967dfeface3ce1f612334d2fbc447551ddfd88d1";
+
+export function isNonBlockingAsset(
+  assets: readonly CatalogueAsset[],
+  id: string | null | undefined,
+) {
+  return !!id && assets.some((asset) => asset.id === id && asset.nonBlocking === true);
+}
 
 export function isStarterRoomModelAsset(asset: CatalogueAsset) {
   return (
@@ -137,7 +148,7 @@ export function isStarterRoomEnvironment(
   return !!environment && environment.sha256.toLowerCase() === STARTER_ROOM_SHA256;
 }
 
-export const assetDragType = "application/x-vthere-asset";
+export const assetDragType = "application/x-spatia-asset";
 
 // Keep the catalogue order and asset IDs used by placement
 // Match literal text so search never evaluates user-supplied patterns
@@ -147,10 +158,30 @@ export function searchAssets(
   category: string = "All",
 ) {
   const name = query.trim().toLowerCase();
-  // Apply name and category together while preserving asset identity and catalogue order
+  // Apply name and category together while preserving asset identity and catalogue order.
+  // Typing a tag such as "post-war" also finds assets carrying it
   return assets.filter(
     (asset) =>
       (category === "All" || asset.category === category) &&
-      asset.name.toLowerCase().includes(name),
+      (asset.name.toLowerCase().includes(name) ||
+        (asset.tags ?? []).some((tag) => tag.toLowerCase().includes(name))),
   );
+}
+
+// Every tag used in these assets, alphabetically, so filters only offer tags with results
+export function catalogueTags(assets: readonly CatalogueAsset[]): string[] {
+  return [...new Set(assets.flatMap((asset) => asset.tags ?? []))].sort((a, b) =>
+    a.localeCompare(b),
+  );
+}
+
+// Server entries follow local samples, so identical geometry keeps its approved save identity.
+export function uniqueRoomAssets(assets: readonly CatalogueAsset[]) {
+  return [
+    ...new Map(
+      assets
+        .filter((asset) => asset.kind === "environment")
+        .map((asset) => [asset.sha256.toLowerCase() || asset.id, asset]),
+    ).values(),
+  ];
 }

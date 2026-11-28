@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react
 import { Button } from "../../shared/ui/Button";
 import { ModalActivity } from "../../shared/ui/useModal";
 import { createAccountClient, type AccountSession } from "./account-client";
+import { WorkspaceLoading } from "./WorkspaceLoading";
 import { LoginRedirect } from "./LoginRedirect";
 import { createWorkspaceAccount } from "./workspace-account";
 import "./workspace-account.css";
@@ -39,6 +40,8 @@ export function WorkspaceAccountGate({
   }, [account]);
   const session = state.workspace;
   const active = state.kind === "ready";
+  const rechecking = state.kind === "checking" && session !== null;
+  if (state.kind === "checking" && !session) return <WorkspaceLoading />;
   return (
     <>
       {active && (
@@ -47,8 +50,12 @@ export function WorkspaceAccountGate({
         </a>
       )}
       {!active && (
-        <main className="sp-account-gate">
-          {state.kind === "checking" && <p role="status">Checking your session…</p>}
+        <main className={`sp-account-gate${rechecking ? " sp-account-gate--rechecking" : ""}`}>
+          {rechecking && (
+            <p role="status" className="sp-sr-only">
+              Checking your session…
+            </p>
+          )}
           {state.kind === "signing-out" && <p role="status">Signing out…</p>}
           {state.kind === "signed-out" && <LoginRedirect />}
           {state.kind === "password-required" && (
@@ -67,8 +74,11 @@ export function WorkspaceAccountGate({
         </main>
       )}
       {session && (
-        <div hidden={!active} inert={!active}>
-          <ModalActivity key={`${session.userId}:${session.orgId}:${session.role}`} value={active}>
+        <div hidden={!active && !rechecking} inert={!active} aria-busy={rechecking}>
+          <ModalActivity
+            key={`${session.userId}:${session.orgId}:${session.role}`}
+            value={active ? "active" : rechecking ? "checking" : "inactive"}
+          >
             {children({ session, active, onSignOut: () => void account.signOut(session) })}
           </ModalActivity>
         </div>

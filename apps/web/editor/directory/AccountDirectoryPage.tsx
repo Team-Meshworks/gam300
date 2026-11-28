@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { AddOrganizationDialog } from "./AddOrganizationDialog";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createDashboardClient } from "../admin/dashboard-client";
 import { Button } from "../../shared/ui/Button";
 import { Dialog } from "../../shared/ui/Dialog";
-import { AccountDialog, type NewAccount } from "./AccountDialog";
+import { AccountDialog } from "./AccountDialog";
+import type { NewAccount } from "./account-csv";
 import { OrganizationDirectory } from "./OrganizationDirectory";
 import { DeleteOrganizationDialog } from "./DeleteOrganizationDialog";
 import {
@@ -16,27 +19,56 @@ const message = (error: unknown) =>
   error instanceof Error ? error.message : "The directory could not be loaded.";
 export function AccountDirectoryPage({ accountId }: { accountId: string }) {
   const [client] = useState(() => createDirectoryClient(fetch, accountId));
+  const [publications] = useState(() => createDashboardClient(accountId));
   const [organizations, setOrganizations] = useState<ManagedOrganization[] | null>(null);
   const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState(
+    () => new URLSearchParams(window.location.search).get("organisation")?.toLowerCase() ?? null,
+  );
   const [accounts, setAccounts] = useState<ManagedAccount[]>([]);
   const [projects, setProjects] = useState<ManagedProject[]>([]);
   const [loading, setLoading] = useState(true);
-  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(Boolean(selected));
   const [error, setError] = useState("");
   const [detailError, setDetailError] = useState("");
   const [projectError, setProjectError] = useState("");
   const [notice, setNotice] = useState("");
+  const [hidingAccounts, setHidingAccounts] = useState<ManagedAccount[]>([]);
+  const [deletingAccounts, setDeletingAccounts] = useState<ManagedAccount[]>([]);
   const [attempt, setAttempt] = useState(0);
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<ManagedAccount | "create" | null>(null);
+  const [addingOrganization, setAddingOrganization] = useState(false);
   const [preview, setPreview] = useState<{ title: string; body: ReactNode } | null>(null);
   const [toggle, setToggle] = useState<ManagedAccount | null>(null);
   const [deletingAccount, setDeletingAccount] = useState<ManagedAccount | null>(null);
   const [toggleOrganization, setToggleOrganization] = useState<ManagedOrganization | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const pending = useRef(false);
-  const selection = useRef(selected);
+  const select = useCallback((id: string | null) => {
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set("organisation", id);
+    else url.searchParams.delete("organisation");
+    window.history.replaceState(window.history.state, "", url);
+    // Returning from organisation details refreshes totals after any account changes
+    if (id === null) {
+      setLoading(true);
+      setAttempt((value) => value + 1);
+    }
+    setSelected(id);
+    setAccounts([]);
+    setProjects([]);
+    setDetailLoading(Boolean(id));
+    setDetailError("");
+    setProjectError("");
+    setNotice("");
+    setModal(null);
+    setToggle(null);
+    setDeleting(null);
+    setToggleOrganization(null);
+    setDeletingAccount(null);
+    setDeletingAccounts([]);
+  }, []);
   useEffect(() => {
     let disposed = false;
 
@@ -49,6 +81,15 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
               setOrganizations(items);
               setError("");
               setLoading(false);
+              const requested = new URLSearchParams(window.location.search).get("organisation");
+              if (
+                requested &&
+                !query.trim() &&
+                !items.some((row) => row.id.toLowerCase() === requested.toLowerCase())
+              ) {
+                select(null);
+                setNotice("This organisation is no longer available. Showing all organisations.");
+              }
             }
           },
           (reason) => {
@@ -65,50 +106,35 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
       disposed = true;
       window.clearTimeout(timer);
     };
-  }, [attempt, client, query]);
+  }, [attempt, client, query, select]);
   useEffect(() => {
     if (!selected) return;
     let disposed = false;
-    void Promise.allSettled([client.accounts(selected), client.projects(selected)]).then(
-      ([rows, entries]) => {
-        if (disposed) return;
-        if (rows.status === "fulfilled") setAccounts(rows.value);
-        else {
-          setAccounts([]);
-          setDetailError(message(rows.reason));
-        }
-        if (entries.status === "fulfilled") setProjects(entries.value);
-        else {
-          setProjects([]);
-          setProjectError(message(entries.reason));
-        }
-        setDetailLoading(false);
-      },
-    );
+    void Promise.allSettled([
+      client.accounts(selected),
+      client.projects(selected).then(async (projects) => {
+        const states = await publications.publicationStates(projects.map((project) => project.id));
+        return projects.filter((project) => states[project.id.toLowerCase()]!.publicationCount > 0);
+      }),
+    ]).then(([rows, entries]) => {
+      if (disposed) return;
+      if (rows.status === "fulfilled") setAccounts(rows.value);
+      else {
+        setAccounts([]);
+        setDetailError(message(rows.reason));
+      }
+      if (entries.status === "fulfilled") setProjects(entries.value);
+      else {
+        setProjects([]);
+        setProjectError(message(entries.reason));
+      }
+      setDetailLoading(false);
+    });
     return () => {
       disposed = true;
     };
-  }, [selected, attempt, client]);
-  function select(id: string | null) {
-    // Returning from organisation details refreshes totals after any account changes
-    if (id === null) {
-      setLoading(true);
-      setAttempt((value) => value + 1);
-    }
-    selection.current = id;
-    setSelected(id);
-    setAccounts([]);
-    setProjects([]);
-    setDetailLoading(Boolean(id));
-    setDetailError("");
-    setProjectError("");
-    setNotice("");
-    setModal(null);
-    setToggle(null);
-    setDeleting(null);
-    setToggleOrganization(null);
-    setDeletingAccount(null);
-  }
+  }, [selected, attempt, client, publications]);
+
   function refresh() {
     setError("");
     setDetailError("");
@@ -116,22 +142,6 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
     setDetailLoading(Boolean(selected));
     if (!selected) setLoading(true);
     setAttempt((value) => value + 1);
-  }
-  async function view(id: string) {
-    if (pending.current) return;
-    pending.current = true;
-    setBusy(true);
-    setNotice("");
-    const orgId = selected;
-    try {
-      const account = await client.getAccount(id);
-      if (selection.current === orgId && account.orgId === orgId) setModal(account);
-    } catch (reason) {
-      setNotice(message(reason));
-    } finally {
-      pending.current = false;
-      setBusy(false);
-    }
   }
   async function save(values: NewAccount | AccountChanges) {
     if (!selected || !modal) return;
@@ -187,6 +197,42 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
       setBusy(false);
     }
   }
+  async function hideAccounts() {
+    if (!selected || !hidingAccounts.length || pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setNotice("");
+    try {
+      const ids = hidingAccounts.map((account) => account.userId);
+      await client.hideAccounts(selected, ids);
+      setAccounts((rows) =>
+        rows.map((row) => (ids.includes(row.userId) ? { ...row, isActive: false } : row)),
+      );
+      setHidingAccounts([]);
+    } catch (reason) {
+      setNotice(message(reason));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
+  async function deleteAccounts() {
+    if (!selected || !deletingAccounts.length || pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setNotice("");
+    try {
+      const ids = deletingAccounts.map((account) => account.userId);
+      await client.deleteAccounts(selected, ids);
+      setAccounts((rows) => rows.filter((row) => !ids.includes(row.userId)));
+      setDeletingAccounts([]);
+    } catch (reason) {
+      setNotice(message(reason));
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
   async function toggleOrganizationActive() {
     if (!toggleOrganization || pending.current) {
       return;
@@ -214,7 +260,8 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
     }
   }
   const organization = organizations?.find((row) => row.id === selected);
-  if (loading && organizations === null) return <p role="status">Loading organisations…</p>;
+  const orgId = organization?.isActive ? organization.id : null;
+  const bulkImport = useMemo(() => (orgId ? client.bulkImport(orgId) : undefined), [client, orgId]);
   if (error && organizations === null)
     return (
       <div>
@@ -225,8 +272,23 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
   return (
     <div className="sp-directory">
       {notice && <p role="status">{notice}</p>}
+      {modal && organization && (
+        <AccountDialog
+          account={modal === "create" ? undefined : modal}
+          loadAccount={client.getAccount}
+          organizationName={organization.name}
+          onClose={() => setModal(null)}
+          onSave={save}
+          bulkImport={modal === "create" ? bulkImport : undefined}
+          onCheckDirectory={() => {
+            setModal(null);
+            refresh();
+          }}
+        />
+      )}
       <OrganizationDirectory
         administration
+        onCreate={() => setAddingOrganization(true)}
         searchQuery={query}
         onSearch={(value) => {
           if (value === query) {
@@ -238,6 +300,7 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
         }}
         searching={loading}
         searchError={error}
+        onRetrySearch={refresh}
         organizations={(organizations ?? []).map((row) => ({
           id: row.id,
           name: row.name,
@@ -272,11 +335,26 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
         projectError={projectError}
         onPreview={(title, body) => setPreview({ title, body })}
         accountActions={{
-          onCreate: () => setModal("create"),
-          onView: (id) => void view(id),
+          onCreate: () => {
+            setModal("create");
+          },
+          onView: (id) => {
+            setNotice("");
+            setModal(accounts.find((account) => account.userId === id) ?? null);
+          },
           onToggleActive: (id) => {
             setNotice("");
             setToggle(accounts.find((row) => row.userId === id) ?? null);
+          },
+          onHideAccounts: (ids) => {
+            if (pending.current) return;
+            setNotice("");
+            setHidingAccounts(accounts.filter((row) => row.isActive && ids.includes(row.userId)));
+          },
+          onDeleteAccounts: (ids) => {
+            if (pending.current) return;
+            setNotice("");
+            setDeletingAccounts(accounts.filter((row) => ids.includes(row.userId)));
           },
           onDelete: (id) => {
             setNotice("");
@@ -286,10 +364,25 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
           canCreate: organization?.isActive === true,
         }}
       />
-      {(detailError || projectError) && <Button onClick={refresh}>Retry organisation</Button>}
+      {organization && (detailError || projectError) && (
+        <Button onClick={refresh}>Retry organisation</Button>
+      )}
+      {addingOrganization && (
+        <AddOrganizationDialog
+          client={publications}
+          onClose={() => setAddingOrganization(false)}
+          onDirectory={(id) => {
+            setAddingOrganization(false);
+            setQuery("");
+            if (id) refresh();
+            select(id ?? null);
+          }}
+        />
+      )}
       {deleting && (
         <DeleteOrganizationDialog
           organizationId={deleting}
+          organizationName={organization?.name ?? "this organisation"}
           client={client}
           onClose={() => setDeleting(null)}
           onDeleted={(name) => {
@@ -299,23 +392,70 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
           }}
         />
       )}
-      {modal && organization && (
-        <AccountDialog
-          account={modal === "create" ? undefined : modal}
-          organizationName={organization.name}
-          onClose={() => setModal(null)}
-          onSave={save}
-        />
-      )}
       {preview && (
         <Dialog title={preview.title} variant="admin" onClose={() => setPreview(null)}>
           {preview.body}
+        </Dialog>
+      )}
+      {hidingAccounts.length > 0 && (
+        <Dialog
+          title={`Hide ${hidingAccounts.length} account${hidingAccounts.length === 1 ? "" : "s"}?`}
+          variant="admin"
+          className="sp-account-confirmation"
+          onClose={() => {
+            if (!pending.current) setHidingAccounts([]);
+          }}
+        >
+          <p>
+            These accounts will lose access and be signed out. Their projects and history will be
+            kept. You can show the accounts again later.
+          </p>
+          <div className="sp-actions sp-confirmation-actions">
+            <Button disabled={busy} onClick={() => setHidingAccounts([])}>
+              Cancel
+            </Button>
+            <Button variant="primary" disabled={busy} onClick={() => void hideAccounts()}>
+              {busy ? "Hiding…" : "Hide Accounts"}
+            </Button>
+          </div>
+          {notice && <p role="alert">{notice}</p>}
+        </Dialog>
+      )}
+      {deletingAccounts.length > 0 && (
+        <Dialog
+          title={`Delete ${deletingAccounts.length} account${deletingAccounts.length === 1 ? "" : "s"}?`}
+          variant="admin"
+          className="sp-account-confirmation"
+          onClose={() => {
+            if (!pending.current) setDeletingAccounts([]);
+          }}
+        >
+          <p>
+            They will be signed out and cannot sign in again. Their usernames, projects and review
+            history will be retained.
+          </p>
+          <div className="sp-actions sp-confirmation-actions">
+            <Button disabled={busy} onClick={() => setDeletingAccounts([])}>
+              Cancel
+            </Button>
+            <Button
+              className="sp-button--danger"
+              disabled={busy}
+              onClick={() => void deleteAccounts()}
+            >
+              {busy
+                ? "Deleting…"
+                : `Delete ${deletingAccounts.length} account${deletingAccounts.length === 1 ? "" : "s"}`}
+            </Button>
+          </div>
+          {notice && <p role="alert">{notice}</p>}
         </Dialog>
       )}
       {deletingAccount && (
         <Dialog
           title="Delete Account"
           variant="admin"
+          className="sp-account-confirmation"
           onClose={() => {
             if (!pending.current) {
               setDeletingAccount(null);
@@ -327,7 +467,7 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
             out and cannot sign in again. Their username, authored projects and review history will
             be retained.
           </p>
-          <div className="sp-actions">
+          <div className="sp-actions sp-confirmation-actions">
             <Button disabled={busy} onClick={() => setDeletingAccount(null)}>
               Cancel
             </Button>
@@ -357,7 +497,7 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
               ? `${toggleOrganization.name} members will lose access until the organisation is activated again. Existing projects, history and public visitor links will be kept.`
               : `${toggleOrganization.name} members with active accounts will be able to sign in again.`}
           </p>
-          <div className="sp-actions">
+          <div className="sp-actions sp-confirmation-actions">
             <Button disabled={busy} onClick={() => setToggleOrganization(null)}>
               Cancel
             </Button>
@@ -376,6 +516,7 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
         <Dialog
           title={`${toggle.isActive ? "Hide" : "Show"} Account`}
           variant="admin"
+          className="sp-account-confirmation"
           onClose={() => {
             if (!pending.current) setToggle(null);
           }}
@@ -385,7 +526,7 @@ export function AccountDirectoryPage({ accountId }: { accountId: string }) {
               ? `${toggle.displayName} will lose access and be signed out. Their projects and history will be kept.`
               : `${toggle.displayName} will be able to sign in when their organisation is active.`}
           </p>
-          <div className="sp-actions">
+          <div className="sp-actions sp-confirmation-actions">
             <Button disabled={busy} onClick={() => setToggle(null)}>
               Cancel
             </Button>

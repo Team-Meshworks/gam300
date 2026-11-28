@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { launchBrowser } from "./browser-security.mjs";
+import { creationRecoveryFixture } from "./creation-recovery-fixture.mjs";
 
 const origin = process.argv[2] ?? "http://127.0.0.1:5182";
 const browser = await launchBrowser({ target: origin });
@@ -56,10 +57,27 @@ try {
   let writes = 0;
   let lostResponse = false;
   let rejectList = false;
+  const recovery = creationRecoveryFixture();
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
+    if (path.startsWith("/api/v1/creation-operations/") && request.method() === "GET") {
+      const owner = request.headers()["x-spatia-account"];
+      assert.ok(
+        owner === userId || owner === orgId,
+        "Recovery reads must carry a known account ID",
+      );
+      if (owner !== account?.userId) {
+        return route.fulfill({
+          status: 403,
+          contentType: "application/problem+json",
+          headers: { "Cache-Control": "no-store" },
+          json: { status: 403, code: "account_changed", title: "The signed-in account changed" },
+        });
+      }
+    }
+    if (await recovery.handle(route, account?.userId)) return;
     if (path === "/api/v1/auth/session")
       return route.fulfill(account ? { json: account } : { status: 401 });
     if (path === "/api/v1/auth/csrf")
@@ -89,10 +107,18 @@ try {
         },
       });
     if (path === "/api/v1/classes" && request.method() === "POST") {
-      assert.deepEqual(request.postDataJSON(), { name: "First class", orgId });
+      const body = request.postDataJSON();
+      assert.match(body.operationId, /^[0-9a-f-]{36}$/);
+      assert.equal(request.headers()["x-spatia-account"], userId);
+      assert.deepEqual(body, {
+        name: "First class",
+        orgId,
+        operationId: body.operationId,
+        creationGuard: { purpose: "class", previousOperationId: null },
+      });
       return route.fulfill({
         status: 201,
-        json: { id: copyId, name: "First class", organizationId: orgId },
+        json: recovery.commit(request, { id: copyId, name: "First class", organizationId: orgId }),
       });
     }
     if (path === "/api/v1/classes") return route.fulfill({ json: { items: [], nextCursor: null } });
@@ -116,12 +142,26 @@ try {
     if (path === `/api/v1/projects/${projectId}/duplicate`) {
       writes++;
       assert.equal(request.headers()["x-csrf-token"], "test-token");
-      assert.deepEqual(request.postDataJSON(), { expectedRevision: 3, title: "Silk Road copy" });
+      const body = request.postDataJSON();
+      assert.match(body.operationId, /^[0-9a-f-]{36}$/);
+      assert.equal(request.headers()["x-spatia-account"], userId);
+      assert.deepEqual(body, {
+        expectedRevision: 3,
+        title: "Silk Road copy",
+        operationId: body.operationId,
+        creationGuard: { purpose: "duplicate", previousOperationId: null },
+      });
       items.push({ ...project, projectId: copyId, title: "Silk Road copy", revision: 0 });
+      const receipt = recovery.commit(request, {
+        projectId: copyId,
+        revision: 0,
+        updatedAt: project.updatedAt,
+        archived: false,
+      });
       if (lostResponse) return route.abort();
       return route.fulfill({
         status: 201,
-        json: { projectId: copyId, revision: 0, updatedAt: project.updatedAt, archived: false },
+        json: receipt,
       });
     }
     if (path === `/api/v1/projects/${projectId}/archive`) {
@@ -162,31 +202,44 @@ try {
     await page.getByRole("dialog", { name: "Leave this page?" }).waitFor();
     await page.getByRole("button", { name: "Keep editing" }).click();
     assert.equal(await page.getByLabel("Project title").inputValue(), "Unsent assignment");
+    const creatorWrites = [];
+    page.on("request", (request) => {
+      if (
+        !["GET", "HEAD"].includes(request.method()) &&
+        /^\/api\/v1\/(projects|classes)(\/|$)/.test(new URL(request.url()).pathname)
+      )
+        creatorWrites.push({ method: request.method(), url: request.url() });
+    });
     account = { ...session, role: "Creator" };
     await page.reload();
-    await page.getByRole("heading", { name: "Access denied" }).waitFor();
+    await page.waitForURL(origin + "/home");
+    await page.getByRole("heading", { name: "Projects", exact: true }).waitFor();
     assert.equal(await page.getByLabel("Project title").count(), 0);
-    await page.goto(origin + "/classes");
-    await page.getByRole("heading", { name: "Classes", exact: true }).waitFor();
-    assert.equal(await page.getByRole("button", { name: "New assignment" }).count(), 0);
-    await page.goto(origin + "/review");
-    await page.getByRole("heading", { name: "Submission review" }).waitFor();
-    assert.equal(
-      await page.getByRole("link", { name: "New class assignment", exact: true }).count(),
-      0,
+    assert.equal(await page.getByText("Unsent assignment", { exact: true }).count(), 0);
+    for (const path of ["/classes", "/new-project", "/review", "/publish?projectId=" + projectId]) {
+      await page.goto(origin + path);
+      await page.waitForURL(origin + "/home");
+      await page.getByRole("heading", { name: "Projects", exact: true }).waitFor();
+      assert.equal(await page.getByLabel("Project title").count(), 0);
+      assert.equal(await page.getByRole("button", { name: "New assignment" }).count(), 0);
+      assert.equal(await page.getByRole("button", { name: "New Project", exact: true }).count(), 0);
+      assert.equal(
+        await page
+          .getByRole("heading", { name: /^(Classes|Submission review|Publish project)$/ })
+          .count(),
+        0,
+      );
+    }
+    assert.deepEqual(
+      creatorWrites,
+      [],
+      "Retired Creator routes must not submit project or assignment writes",
     );
     console.log("Legacy class and assignment routes use the guarded workspace");
   } else if (process.argv[3] === "admin") {
     account = { ...session, role: "Administrator", orgId: null };
     await page.goto(origin + "/classes");
-    await page.getByRole("button", { name: "New class" }).click();
-    await page.getByLabel("Class name").fill("First class");
-    await page
-      .getByLabel("Organisation")
-      .selectOption({ label: "Active school" }, { timeout: 5000 });
-    assert.equal(await page.getByRole("option", { name: "Inactive school" }).count(), 0);
-    await page.getByRole("button", { name: "Confirm", exact: true }).click();
-    await page.getByText("Class change confirmed.").waitFor();
+    assert.equal(await page.getByRole("button", { name: "New class", exact: true }).count(), 0);
     assert.equal(await page.getByRole("navigation", { name: "Workspace" }).count(), 1);
     assert.equal(await page.getByRole("button", { name: "Back to dashboard" }).count(), 1);
     for (const width of [1440, 390]) {
@@ -194,18 +247,19 @@ try {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       await page.screenshot({ path: `${screenshotDirectory}/admin-${width}.png`, fullPage: true });
     }
-    console.log("Administrator creates the first class from an active organisation");
+    console.log(
+      "Administrator legacy class view keeps its current navigation and responsive layout",
+    );
   } else if (process.argv[3] === "open-project") {
     await page.goto(origin + "/home");
     await page.getByRole("heading", { name: "The Silk Road", exact: true }).waitFor();
-    await page.getByText("Manage projects and archives", { exact: true }).click();
+    await page.getByRole("button", { name: "View Details", exact: true }).click();
     await page.route(`**/?projectId=${projectId}`, (route) => route.fulfill({ body: "editor" }));
-    await page.getByRole("button", { name: "Continue editing" }).click();
+    await page.getByRole("button", { name: "Open project", exact: true }).click();
     assert.equal(new URL(page.url()).searchParams.get("projectId"), projectId);
     console.log("Project opens in server editor");
   } else if (process.argv[3] === "gate") {
-    await page.goto(origin + "/home");
-    await page.getByRole("button", { name: "Classes", exact: true }).click();
+    await page.goto(origin + "/classes");
     await page.getByRole("button", { name: "New assignment" }).click();
     await page.getByLabel("Project title").fill("Unsent assignment");
     await page.getByRole("button", { name: "Projects", exact: true }).click();
@@ -226,11 +280,12 @@ try {
     assert.equal(await page.getByLabel("Project title").inputValue(), "Unsent assignment");
     account = { ...session, userId: orgId };
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await page.getByRole("heading", { name: "The Silk Road", exact: true }).waitFor();
+    await page.getByRole("heading", { name: "Classes", exact: true }).waitFor();
     assert.equal(await page.getByText("Unsent assignment").count(), 0);
     console.log("Assignment survives same-actor gate and stays hidden from other actors");
     process.exitCode = 0;
   } else {
+    account = { ...session, role: "Administrator", orgId: null };
     await page.goto(origin + "/home");
     const navigation = page.getByRole("navigation", { name: "Workspace" });
     for (const label of ["Projects", "Classes"]) {
@@ -253,7 +308,7 @@ try {
     });
     await touchPage.route("**/api/v1/**", (route) => {
       const path = new URL(route.request().url()).pathname;
-      if (path === "/api/v1/auth/session") return route.fulfill({ json: session });
+      if (path === "/api/v1/auth/session") return route.fulfill({ json: account });
       if (path === "/api/v1/projects" || path === "/api/v1/classes")
         return route.fulfill({ json: { items: [], nextCursor: null } });
       return route.fulfill({ status: 404 });
@@ -268,20 +323,18 @@ try {
     assert.ok(touched >= 4.5, `Selected Classes after touch contrast is ${touched.toFixed(2)}:1`);
     await touchPage.close();
 
+    account = session;
     await page.goto(origin + "/review");
     await page.waitForURL("**/home");
     assert.equal(await page.getByRole("link", { name: "Submissions and reviews" }).count(), 0);
 
+    account = { ...session, role: "Administrator", orgId: null };
     for (const width of [1440, 1024, 768, 390]) {
       await page.setViewportSize({ width, height: 1000 });
       await page.goto(origin + "/home");
       await page.getByRole("heading", { name: "The Silk Road", exact: true }).waitFor();
-      assert.equal(await page.getByRole("button", { name: "View Details" }).isVisible(), true);
-      assert.equal(
-        await page.getByRole("link", { name: "New Project" }).getAttribute("href"),
-        "/new-project",
-      );
-      await page.getByText("Manage projects and archives", { exact: true }).click();
+      assert.equal(await page.getByRole("button", { name: "Continue editing" }).isVisible(), true);
+      assert.equal(await page.getByRole("button", { name: "New project", exact: true }).count(), 0);
       assert.equal(
         await page.getByRole("button", { name: "Continue editing" }).isDisabled(),
         false,
@@ -314,11 +367,12 @@ try {
     await page.getByRole("button", { name: "Archive", exact: true }).click();
     await page.getByRole("button", { name: "Confirm", exact: true }).click();
     await page.getByText("Project archived.", { exact: true }).waitFor();
-    await page.getByRole("tab", { name: "Archived", exact: true }).click();
+    const projectStatus = page.getByRole("tablist", { name: "Project status", exact: true });
+    await projectStatus.getByRole("tab", { name: "Archived", exact: true }).click();
     await page.getByRole("button", { name: "Reopen", exact: true }).click();
     await page.getByRole("button", { name: "Confirm", exact: true }).click();
     await page.getByText("Project reopened.", { exact: true }).waitFor();
-    await page.getByRole("tab", { name: "Projects", exact: true }).click();
+    await projectStatus.getByRole("tab", { name: "Projects", exact: true }).click();
     items[0].revision = 3;
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await page.getByRole("button", { name: "Duplicate", exact: true }).click();
@@ -348,19 +402,24 @@ try {
       .getByRole("button", { name: /view details/i });
     await studentCard.waitFor();
     await studentCard.click();
-    await page.getByRole("heading", { name: "Student draft", exact: true }).waitFor();
+    await page
+      .getByRole("region", { name: "Project details" })
+      .getByRole("heading", { name: "Student draft", exact: true })
+      .waitFor();
     assert.equal(await page.getByRole("region", { name: "Project details" }).isVisible(), true);
     await page.getByRole("button", { name: "Close project details" }).click();
-    await page.getByText("Manage projects and archives", { exact: true }).click();
     await page
-      .locator(".sp-home-projects")
-      .getByRole("heading", { name: "Student draft" })
+      .locator(".sp-student-card")
+      .getByRole("heading", { name: "Student draft", exact: true })
       .waitFor();
     assert.equal(await page.getByRole("button", { name: "Archive", exact: true }).count(), 0);
     assert.equal(await page.getByRole("heading", { name: "The Silk Road" }).count(), 0);
     rejectList = true;
-    await page.getByRole("button", { name: "Refresh", exact: true }).click();
-    await page.getByRole("heading", { name: "We couldn’t load this view" }).waitFor();
+    await page.reload();
+    await page
+      .getByRole("alert")
+      .filter({ hasText: "Your projects could not be loaded" })
+      .waitFor();
     rejectList = false;
     await page.getByRole("button", { name: "Retry", exact: true }).click();
     await page.getByRole("heading", { name: "Student draft" }).waitFor();

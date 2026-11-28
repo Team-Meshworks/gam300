@@ -1,13 +1,16 @@
+import { AddOrganizationDialog } from "../directory/AddOrganizationDialog";
+import { PublishedProjectsHeading } from "./PublishedProjectsHeading";
+import { requestedProjectId } from "../projects/progress-navigation";
+import { PublishedProjectsLoading, PublishedStudentsLoading } from "./PublishedProjectsLoading";
 import { Icon as UiIcon } from "@iconify/react/offline";
 import faGlobe from "@iconify-icons/lucide/globe";
 import faLock from "@iconify-icons/lucide/lock";
 import faXmark from "@iconify-icons/lucide/x";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Skeleton } from "skullet/react";
+import { useCallback, useEffect, useState } from "react";
+import { Skeleton, SkeletonBox } from "skullet/react";
 import { Button } from "../../shared/ui/Button";
-import { Dialog } from "../../shared/ui/Dialog";
-import { Field } from "../../shared/ui/Field";
 import { SearchField } from "../../shared/ui/SearchField";
+import { Select } from "../../shared/ui/Select";
 import { Tabs } from "../../shared/ui/Tabs";
 import type { AccountSession } from "../accounts/account-client";
 import {
@@ -44,34 +47,63 @@ function ProjectCards({
   projects,
   onView,
   browser = false,
+  loading = false,
 }: {
   projects: readonly DashboardProject[];
   onView: (project: DashboardProject) => void;
   browser?: boolean;
+  loading?: boolean;
 }) {
   return (
     <div className="admin-project-grid">
       {projects.map((project) => (
         <article className="admin-project-card" key={project.projectId}>
-          <img className="admin-project-cover" src={defaultProjectImage} alt="" />
+          {loading ? (
+            <div className="admin-project-cover">
+              <SkeletonBox width="100%" height="100%" radius={0} />
+            </div>
+          ) : (
+            <img className="admin-project-cover" src={defaultProjectImage} alt="" />
+          )}
           <div className="admin-project-info">
             <div className="admin-project-title">
-              <h3>{project.title}</h3>
-              <span
-                className={`admin-project-status admin-project-status--${project.isPublic ? "public" : "private"}`}
-              >
-                <UiIcon icon={project.isPublic ? faGlobe : faLock} aria-hidden="true" />
-                {project.isPublic ? "Public" : "Private"}
-              </span>
+              {loading ? (
+                <div className="admin-project-placeholder-title">
+                  <SkeletonBox width="76%" height={16} radius={4} />
+                  <SkeletonBox width="44%" height={16} radius={4} />
+                </div>
+              ) : (
+                <h3>{project.title}</h3>
+              )}
+              {loading ? (
+                <SkeletonBox width={68} height={22} radius={11} />
+              ) : (
+                <span
+                  className={`admin-project-status admin-project-status--${project.isPublic ? "public" : "private"}`}
+                >
+                  <UiIcon icon={project.isPublic ? faGlobe : faLock} aria-hidden="true" />
+                  {project.isPublic ? "Public" : "Private"}
+                </span>
+              )}
             </div>
-            {browser && <p className="admin-project-organization">{project.organizationName}</p>}
-            <Button
-              variant={browser ? "primary" : "secondary"}
-              aria-label={`${browser ? "View progress" : "View details"} for ${project.title}`}
-              onClick={() => onView(project)}
-            >
-              {browser ? "View Progress" : "View Details"}
-            </Button>
+            {browser &&
+              (loading ? (
+                <SkeletonBox width="44%" height={16} radius={4} />
+              ) : (
+                <p className="admin-project-organization">{project.organizationName}</p>
+              ))}
+            {loading ? (
+              <SkeletonBox width={110} height={40} radius={20} />
+            ) : (
+              <Button
+                variant={browser ? "primary" : "secondary"}
+                className="sp-catalogue-action"
+                aria-label={`View Details for ${project.title}`}
+                onClick={() => onView(project)}
+              >
+                View Details
+              </Button>
+            )}
           </div>
         </article>
       ))}
@@ -95,6 +127,12 @@ function ProjectDetails({
   const [attempt, setAttempt] = useState(0);
   const [assignmentIndex, setAssignmentIndex] = useState(0);
   const assignment = details?.assignments[assignmentIndex];
+  const loadingDetails = !details && !detailsError;
+  const pendingField = loadingDetails ? (
+    <SkeletonBox width="min(105px, 90%)" height={14} radius={4} />
+  ) : (
+    "Unavailable"
+  );
   const [publicationStates, setPublicationStates] = useState<
     Record<string, ProjectPublicationState>
   >({});
@@ -158,12 +196,11 @@ function ProjectDetails({
     };
   }, [client, details, project.projectId, publicationAttempt, onPublicationChanged]);
   return (
-    <section className="admin-panel admin-project-detail" aria-label="Project details">
-      <div className="admin-project-view-heading">
-        <div>
-          <h1>Project Details</h1>
-          <p>Review published experiences and control what visitors can explore.</p>
-        </div>
+    <section
+      className="sp-panel-surface admin-panel admin-project-detail"
+      aria-label="Project details"
+    >
+      <PublishedProjectsHeading detail>
         <Button
           className="sp-close-button"
           aria-label="Back"
@@ -172,13 +209,14 @@ function ProjectDetails({
         >
           <UiIcon icon={faXmark} aria-hidden="true" />
         </Button>
-      </div>
+      </PublishedProjectsHeading>
       <div className="admin-detail-columns">
         <div>
           <img className="admin-project-cover" src={defaultProjectImage} alt="" />
           <h2>{project.title}</h2>
           <div className="admin-project-moderation" aria-label="Project publication controls">
             <ProjectModeration
+              showLoadingDialog
               projectId={project.projectId}
               client={client}
               state={currentPublication}
@@ -198,42 +236,50 @@ function ProjectDetails({
               </Button>
             </div>
           )}
-          <dl className="admin-project-metadata">
+          <dl className="admin-project-metadata" aria-busy={loadingDetails}>
             <dt>Organisation</dt>
             <dd>
               {details ? (
-                <a href="/organisations">{details.organization.name}</a>
+                <a
+                  href={`/organisations?${new URLSearchParams({
+                    returnProjectId: project.projectId,
+                    returnView: new URLSearchParams(location.search).get("view") ?? "",
+                  })}`}
+                >
+                  <span className="sp-plain-label">{details.organization.name}</span>
+                </a>
               ) : (
-                <span role={detailsError ? "alert" : "status"}>
-                  {detailsError || "Loading project details…"}
-                </span>
+                project.organizationName || pendingField
               )}
             </dd>
-            {assignment && (
-              <>
-                <dt>Created by</dt>
-                <dd>{assignment.details.creatorName ?? "Unavailable"}</dd>
-                <dt>Class</dt>
-                <dd>
-                  {details && details.assignments.length > 1 ? (
-                    <select
-                      className="admin-assignment-select"
-                      aria-label="Class Assignment"
-                      value={assignmentIndex}
-                      onChange={(event) => setAssignmentIndex(Number(event.target.value))}
-                    >
-                      {details.assignments.map((item, index) => (
-                        <option key={item.details.assignmentId} value={index}>
-                          {item.className} — {item.details.title}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    assignment.className
-                  )}
-                </dd>
-              </>
-            )}
+            <>
+              <dt>Created by</dt>
+              <dd>
+                {details
+                  ? assignment?.details.creatorUserName
+                    ? `@${assignment.details.creatorUserName}`
+                    : "Username unavailable"
+                  : pendingField}
+              </dd>
+              <dt>Class</dt>
+              <dd>
+                {details && details.assignments.length > 1 ? (
+                  <Select
+                    label="Class Assignment"
+                    className="sp-admin-select admin-assignment-select"
+                    menuClassName="sp-admin-select-menu"
+                    value={String(assignmentIndex)}
+                    onChange={(value) => setAssignmentIndex(Number(value))}
+                    options={details.assignments.map((item, index) => ({
+                      value: String(index),
+                      label: `${item.className} — ${item.details.title}`,
+                    }))}
+                  />
+                ) : (
+                  (assignment?.className ?? (details ? "No class assigned" : pendingField))
+                )}
+              </dd>
+            </>
             <dt>Status</dt>
             <dd
               className={`admin-project-visibility${isPublic ? " admin-project-visibility--public" : ""}`}
@@ -242,14 +288,24 @@ function ProjectDetails({
               {isPublic ? "Public" : "Private"}
             </dd>
           </dl>
-          {assignment && (
-            <div className="admin-assignment-description">
-              <h3>Project Description</h3>
-              <p>{assignment.details.description || "No description provided."}</p>
-              <h3>Project Instructions</h3>
-              <p>{assignment.details.instructions || "No instructions provided."}</p>
-            </div>
-          )}
+          <div className="admin-assignment-description" aria-busy={loadingDetails}>
+            <h3>Project Description</h3>
+            <p
+              className={!assignment?.details.description ? "admin-project-empty-value" : undefined}
+            >
+              {assignment?.details.description ||
+                (details ? "No description provided." : pendingField)}
+            </p>
+            <h3>Project Instructions</h3>
+            <p
+              className={
+                !assignment?.details.instructions ? "admin-project-empty-value" : undefined
+              }
+            >
+              {assignment?.details.instructions ||
+                (details ? "No instructions provided." : pendingField)}
+            </p>
+          </div>
         </div>
         {assignment ? (
           <ProjectProgress
@@ -259,14 +315,16 @@ function ProjectDetails({
             publicationStates={publicationStates}
             onPublicationChanged={publicationChanged}
           />
+        ) : loadingDetails ? (
+          <PublishedStudentsLoading />
         ) : (
-          <section className="admin-progress admin-progress-empty" aria-label="Student progress">
-            <h2>Student Progress</h2>
+          <section
+            className="admin-progress admin-progress-empty"
+            aria-label="Published student projects"
+          >
+            <h2>Published Projects</h2>
             <p role={detailsError ? "alert" : "status"}>
-              {detailsError ||
-                (details
-                  ? "No class assignments are linked to this project."
-                  : "Loading student progress…")}
+              {detailsError || "No published student projects are linked to this project."}
             </p>
             {detailsError && (
               <Button
@@ -286,18 +344,20 @@ function ProjectDetails({
 }
 
 function ProjectResults({
+  initialProjects,
   client,
   onClose,
   initialProjectId,
   onPublicationChanged,
 }: {
+  initialProjects: DashboardProject[];
   client: Client;
   onClose: () => void;
   initialProjectId?: string | undefined;
   onPublicationChanged: (state: ProjectPublicationState) => void;
 }) {
   const [filter, setFilter] = useState<"all" | "private" | "public">("all");
-  const [projects, setProjects] = useState<DashboardProject[]>([]);
+  const [projects, setProjects] = useState<DashboardProject[]>(initialProjects);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -309,7 +369,15 @@ function ProjectResults({
         row.projectId.toLowerCase() === state.projectId.toLowerCase()
           ? { ...row, isPublic: state.publicCount > 0 }
           : row;
-      setProjects((rows) => rows.map(update));
+      setProjects((rows) =>
+        rows
+          .filter(
+            (row) =>
+              row.projectId.toLowerCase() !== state.projectId.toLowerCase() ||
+              state.publicationCount > 0,
+          )
+          .map(update),
+      );
       setDetail((row) => (row ? update(row) : row));
       onPublicationChanged(state);
     },
@@ -364,7 +432,13 @@ function ProjectResults({
           if (requested) {
             setDetail(requested);
           } else {
-            setError("This project is unavailable to your account.");
+            // Ignore a stale return link after deletion; keep the authorised list usable.
+            const url = new URL(location.href);
+            if (url.searchParams.get("projectId")?.toLowerCase() === initialProjectId) {
+              url.searchParams.delete("projectId");
+              url.searchParams.set("view", "projects");
+              history.replaceState(history.state, "", url);
+            }
           }
         }
       } catch (reason) {
@@ -384,23 +458,20 @@ function ProjectResults({
       project.title.toLowerCase().includes(query.trim().toLowerCase()) &&
       (filter === "all" || project.isPublic === (filter === "public")),
   );
+  if (initialProjectId && loading && !detail) return <PublishedProjectsLoading detail />;
   return (
     <>
       <section
-        className="admin-panel admin-project-browser"
-        aria-label="All Projects"
+        className="sp-panel-surface admin-panel admin-project-browser"
+        aria-label="All Published Projects"
         hidden={detail !== null}
       >
-        <div className="admin-project-view-heading">
-          <div>
-            <h1>All Projects</h1>
-            <p>Review published experiences and control what visitors can explore.</p>
-          </div>
+        <PublishedProjectsHeading>
           <SearchField
-            label="Search all projects"
+            label="Search published projects"
             value={query}
             onChange={setQuery}
-            placeholder="Search all projects"
+            placeholder="Search published projects"
           />
           <Button
             className="sp-close-button"
@@ -410,7 +481,7 @@ function ProjectResults({
           >
             <UiIcon icon={faXmark} aria-hidden="true" />
           </Button>
-        </div>
+        </PublishedProjectsHeading>
         <Tabs
           id="admin-project-filter"
           label="Project visibility"
@@ -419,15 +490,15 @@ function ProjectResults({
           items={[
             {
               value: "all",
-              label: !loading && !error ? `All Work (${projects.length})` : "All Work",
-            },
-            {
-              value: "private",
-              label: !loading && !error ? `Private (${privateCount})` : "Private",
+              label: !loading && !error ? `All Published (${projects.length})` : "All Published",
             },
             {
               value: "public",
               label: !loading && !error ? `Public (${publicCount})` : "Public",
+            },
+            {
+              value: "private",
+              label: !loading && !error ? `Private (${privateCount})` : "Private",
             },
           ]}
         />
@@ -451,13 +522,21 @@ function ProjectResults({
             )}
             {(loading || visible.length > 0) && (
               <Skeleton
-                loading={loading}
+                loading={loading && projects.length === 0}
                 label="Loading projects"
                 className="admin-project-loading"
+                skeleton={
+                  <ProjectCards projects={loadingProjects} onView={() => {}} browser loading />
+                }
               >
                 <ProjectCards
-                  projects={loading ? loadingProjects : visible}
-                  onView={setDetail}
+                  projects={loading && projects.length === 0 ? loadingProjects : visible}
+                  onView={(project) => {
+                    const url = new URL(location.href);
+                    url.searchParams.set("projectId", project.projectId);
+                    history.replaceState(null, "", url);
+                    setDetail(project);
+                  }}
                   browser
                 />
               </Skeleton>
@@ -482,90 +561,40 @@ function ProjectResults({
           project={detail}
           client={client}
           onPublicationChanged={publicationChanged}
-          onClose={() => setDetail(null)}
+          onClose={() => {
+            const url = new URL(location.href);
+            url.searchParams.delete("projectId");
+            history.replaceState(null, "", url);
+            if (url.searchParams.get("view") !== "projects") onClose();
+            else setDetail(null);
+          }}
         />
       )}
     </>
   );
 }
 
-function AddOrganization({
-  client,
-  onClose,
-  onCreated,
+export function AdminDashboard({
+  session,
+  onOpenOrganisations,
+  initialProjects,
+  onProjectsLoaded,
 }: {
-  client: Client;
-  onClose: () => void;
-  onCreated: (name: string) => void;
+  session: AccountSession;
+  onOpenOrganisations: (organizationId?: string) => void;
+  initialProjects?: DashboardProject[] | undefined;
+  onProjectsLoaded?: (projects: DashboardProject[]) => void;
 }) {
-  const [name, setName] = useState("");
-  const [error, setError] = useState("");
-  const [pending, setPending] = useState(false);
-  const busy = useRef(false);
-  async function submit() {
-    if (busy.current || !name.trim()) return;
-    busy.current = true;
-    setPending(true);
-    setError("");
-    try {
-      await client.createOrganization(name);
-      onCreated(name.trim());
-    } catch (reason) {
-      setError(errorMessage(reason));
-    } finally {
-      busy.current = false;
-      setPending(false);
-    }
-  }
-  return (
-    <Dialog
-      title="Add Organisation"
-      variant="admin"
-      onClose={() => {
-        if (!busy.current) onClose();
-      }}
-    >
-      <form
-        className="admin-organisation-form"
-        aria-busy={pending}
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit();
-        }}
-      >
-        <Field id="organisation-name" label="Organisation name">
-          <input
-            id="organisation-name"
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            maxLength={256}
-            required
-            disabled={pending}
-          />
-        </Field>
-        {error && <p role="alert">{error}</p>}
-        <Button type="submit" variant="primary" disabled={pending || !name.trim()}>
-          {pending ? "Creating…" : "Create Organisation"}
-        </Button>
-      </form>
-    </Dialog>
-  );
-}
-
-export function AdminDashboard({ session }: { session: AccountSession }) {
   const [client] = useState(() => createDashboardClient(session.userId));
-  const [projects, setProjects] = useState<DashboardProject[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [projects, setProjects] = useState<DashboardProject[]>(initialProjects ?? []);
+  const [loading, setLoading] = useState(initialProjects === undefined);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
-  const [initialProjectId] = useState(() => {
-    const requested = new URLSearchParams(location.search).get("projectId");
-    return requested && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(requested)
-      ? requested.toLowerCase()
-      : undefined;
-  });
+  const [initialProjectId] = useState(requestedProjectId);
   const [modal, setModal] = useState<"projects" | "organisation" | null>(
-    initialProjectId ? "projects" : null,
+    initialProjectId || new URLSearchParams(location.search).get("view") === "projects"
+      ? "projects"
+      : null,
   );
   const [detail, setDetail] = useState<DashboardProject | null>(null);
   const publicationChanged = useCallback((state: ProjectPublicationState) => {
@@ -573,7 +602,15 @@ export function AdminDashboard({ session }: { session: AccountSession }) {
       row.projectId.toLowerCase() === state.projectId.toLowerCase()
         ? { ...row, isPublic: state.publicCount > 0 }
         : row;
-    setProjects((rows) => rows.map(update));
+    setProjects((rows) =>
+      rows
+        .filter(
+          (row) =>
+            row.projectId.toLowerCase() !== state.projectId.toLowerCase() ||
+            state.publicationCount > 0,
+        )
+        .map(update),
+    );
     setDetail((row) => (row ? update(row) : row));
   }, []);
   useEffect(() => {
@@ -595,17 +632,22 @@ export function AdminDashboard({ session }: { session: AccountSession }) {
     return () => {
       disposed = true;
     };
-  }, [client, attempt]);
+  }, [client, attempt, onProjectsLoaded]);
+  useEffect(() => {
+    if (!loading && !error) onProjectsLoaded?.(projects);
+  }, [projects, loading, error, onProjectsLoaded]);
   if (modal === "projects")
     return (
       <div className="admin-dashboard">
         <ProjectResults
+          initialProjects={projects}
           client={client}
           initialProjectId={initialProjectId}
           onPublicationChanged={publicationChanged}
           onClose={() => {
             const url = new URL(location.href);
             url.searchParams.delete("projectId");
+            url.searchParams.delete("view");
             history.replaceState(null, "", url);
             setModal(null);
           }}
@@ -620,7 +662,12 @@ export function AdminDashboard({ session }: { session: AccountSession }) {
           project={detail}
           client={client}
           onPublicationChanged={publicationChanged}
-          onClose={() => setDetail(null)}
+          onClose={() => {
+            const url = new URL(location.href);
+            url.searchParams.delete("projectId");
+            history.replaceState(null, "", url);
+            setDetail(null);
+          }}
         />
       </div>
     );
@@ -630,18 +677,34 @@ export function AdminDashboard({ session }: { session: AccountSession }) {
         <h1>Welcome Back, {session.displayName}</h1>
         <p>Manage what gets shared, who has access and the assets creators use.</p>
       </div>
-      <section className="admin-panel admin-projects" aria-labelledby="admin-projects-heading">
+      <section
+        className="sp-panel-surface admin-panel admin-projects"
+        aria-labelledby="admin-projects-heading"
+      >
         <div className="admin-section-heading">
           <div>
-            <h2 id="admin-projects-heading">All Projects</h2>
+            <h2 id="admin-projects-heading">All Published Projects</h2>
             <p>Manage published projects and their public visibility.</p>
           </div>
-          <Button variant="primary" onClick={() => setModal("projects")}>
-            View All Projects
+          <Button
+            variant="primary"
+            onClick={() => {
+              const url = new URL(location.href);
+              url.searchParams.set("view", "projects");
+              history.replaceState(null, "", url);
+              setModal("projects");
+            }}
+          >
+            View All
           </Button>
         </div>
         {loading ? (
-          <Skeleton loading label="Loading projects" className="admin-project-loading">
+          <Skeleton
+            loading
+            label="Loading projects"
+            className="admin-project-loading"
+            skeleton={<ProjectCards projects={loadingProjects} onView={() => {}} loading />}
+          >
             <ProjectCards projects={loadingProjects} onView={() => {}} />
           </Skeleton>
         ) : error ? (
@@ -658,15 +721,26 @@ export function AdminDashboard({ session }: { session: AccountSession }) {
             </Button>
           </div>
         ) : projects.length ? (
-          <ProjectCards projects={projects} onView={setDetail} />
+          <ProjectCards
+            projects={projects}
+            onView={(project) => {
+              const url = new URL(location.href);
+              url.searchParams.set("projectId", project.projectId);
+              history.replaceState(null, "", url);
+              setDetail(project);
+            }}
+          />
         ) : (
           <p className="admin-project-state" role="status">
-            No projects yet. Projects will appear here when your organisations create them.
+            No published projects yet. Projects will appear here once published.
           </p>
         )}
       </section>
       <div className="admin-management-grid">
-        <section className="admin-panel" aria-labelledby="admin-organisations-heading">
+        <section
+          className="sp-panel-surface admin-panel"
+          aria-labelledby="admin-organisations-heading"
+        >
           <div className="admin-section-heading">
             <div>
               <h2 id="admin-organisations-heading">Organisations &amp; Accounts</h2>
@@ -685,7 +759,22 @@ export function AdminDashboard({ session }: { session: AccountSession }) {
                 </div>
               </div>
               <div className="admin-entry-actions">
-                <a className="sp-button" href="/organisations">
+                <a
+                  className="sp-button"
+                  href="/organisations"
+                  onClick={(event) => {
+                    if (
+                      event.button !== 0 ||
+                      event.ctrlKey ||
+                      event.metaKey ||
+                      event.shiftKey ||
+                      event.altKey
+                    )
+                      return;
+                    event.preventDefault();
+                    onOpenOrganisations();
+                  }}
+                >
                   <span className="sp-button-label">View Organisations</span>
                 </a>
                 <Button variant="primary" onClick={() => setModal("organisation")}>
@@ -695,11 +784,11 @@ export function AdminDashboard({ session }: { session: AccountSession }) {
             </div>
           </div>
         </section>
-        <section className="admin-panel" aria-labelledby="admin-assets-heading">
+        <section className="sp-panel-surface admin-panel" aria-labelledby="admin-assets-heading">
           <div className="admin-section-heading">
             <div>
               <h2 id="admin-assets-heading">Assets</h2>
-              <p>Keep the shared building blocks of each museum ready to use.</p>
+              <p>Keep the building blocks of each museum ready to use.</p>
             </div>
           </div>
           <div className="admin-directory-card">
@@ -750,13 +839,10 @@ export function AdminDashboard({ session }: { session: AccountSession }) {
         </section>
       </div>
       {modal === "organisation" && (
-        <AddOrganization
+        <AddOrganizationDialog
           client={client}
           onClose={() => setModal(null)}
-          onCreated={() => {
-            // Continue directly to the directory after the server confirms creation
-            location.assign("/organisations");
-          }}
+          onDirectory={onOpenOrganisations}
         />
       )}
     </div>

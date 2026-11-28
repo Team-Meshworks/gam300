@@ -75,8 +75,7 @@ export function LoginPage({ siteRoot }: { siteRoot: boolean }) {
     if (!session) return;
     const returnPath = siteRoot ? null : loginReturnPath();
     const destination =
-      returnPath ??
-      (session.role === "Administrator" ? "/admin/dashboard" : siteRoot ? "/home" : null);
+      returnPath ?? (session.role === "Administrator" ? "/admin/dashboard" : "/home");
     if (!session.mustChangePassword && destination) location.replace(destination);
     else statusRef.current?.focus();
   }, [session, siteRoot]);
@@ -92,7 +91,7 @@ export function LoginPage({ siteRoot }: { siteRoot: boolean }) {
     setError("");
     try {
       const next = session?.mustChangePassword
-        ? await client.changePassword(password, newPassword)
+        ? await client.changePassword(password, newPassword, session.userId)
         : await client.signIn(username, password);
       if (mounted.current) setSession(next);
     } catch (failure) {
@@ -110,13 +109,13 @@ export function LoginPage({ siteRoot }: { siteRoot: boolean }) {
     }
   }
   async function signOut() {
-    if (busy.current) return;
+    if (!session || busy.current) return;
     busy.current = true;
     generation.current++;
     setPending(true);
     setError("");
     try {
-      await client.signOut();
+      await client.signOut(session.userId);
       if (mounted.current) setSession(null);
     } catch (failure) {
       if (mounted.current)
@@ -126,6 +125,13 @@ export function LoginPage({ siteRoot }: { siteRoot: boolean }) {
       if (mounted.current) setPending(false);
     }
   }
+  // Do not paint the old signed-in screen while the destination document loads.
+  if (session && !session.mustChangePassword)
+    return (
+      <main className="login-redirect" aria-busy="true">
+        <span className="sp-sr-only">Opening your workspace</span>
+      </main>
+    );
   return (
     <div className="entry-page login-page">
       <a className="sp-skip-link" href="#login-content">
@@ -153,7 +159,7 @@ export function LoginPage({ siteRoot }: { siteRoot: boolean }) {
                     ? "Change your password."
                     : session.role === "Administrator"
                       ? "Opening your dashboard…"
-                      : "You’re signed in."
+                      : "Opening your projects…"
                   : "Welcome back."}
               </h1>
               <p>

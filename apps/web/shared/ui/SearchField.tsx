@@ -1,5 +1,4 @@
-import { Icon as UiIcon } from "@iconify/react/offline";
-import faMagnifyingGlass from "@iconify-icons/lucide/search";
+import searchIcon from "./assets/search-field-icon.svg";
 import type { ReactNode } from "react";
 
 export function SearchField({
@@ -18,16 +17,28 @@ export function SearchField({
   icon?: ReactNode;
 }) {
   return (
-    <label className="sp-search">
-      <span className="sp-sr-only">{label}</span>
+    <div
+      className="sp-search"
+      onPointerDown={(event) => {
+        if (event.button === 0 && !(event.target instanceof HTMLInputElement)) {
+          event.currentTarget.querySelector("input")?.blur();
+          event.preventDefault();
+        }
+      }}
+    >
       <input
         type="search"
+        aria-label={label}
         value={value}
         disabled={disabled}
         onChange={(event) => onChange(event.target.value)}
         placeholder={placeholder ?? label}
       />
-      {icon ?? <UiIcon icon={faMagnifyingGlass} aria-hidden="true" />}
-    </label>
+      {icon ?? (
+        <span className="sp-search-icon" aria-hidden="true">
+          <img src={searchIcon} alt="" />
+        </span>
+      )}
+    </div>
   );
 }

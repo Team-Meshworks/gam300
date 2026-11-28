@@ -4,6 +4,8 @@ import { assets } from "virtual:asset-catalogue";
 import { WorkspaceHeader } from "../shared/ui/WorkspaceHeader";
 import { AssetSelect } from "../editor/asset-administration/AssetSelect";
 import { AssetAdministration } from "../editor/asset-administration/AssetAdministration";
+import "../shared/ui/inter-font.css";
+import "../shared/ui/tabs.css";
 import "../editor/styles.css";
 import type {
   AssetAdministrationData,
@@ -58,6 +60,10 @@ const samples: AssetCandidate[] = initial.assets.flatMap((asset) =>
 );
 const sampleIds = new Set(samples.map((asset) => asset.id));
 
+function includeTags(policy: AssetAdministrationData["policy"], tags: readonly string[] = []) {
+  return { ...policy, tags: [...new Set([...(policy.tags ?? []), ...tags])] };
+}
+
 function AssetAdministrationPreview() {
   const [kind, setKind] = useState<AssetCandidate["kind"]>("environment");
   const [role, setRole] = useState("Administrator");
@@ -68,6 +74,7 @@ function AssetAdministrationPreview() {
 
   // Keep one adapter per scenario so changing controls cancels the previous screen session
   const records = useRef({ ...initial, assets: [...initial.assets, ...samples] });
+
   const service = useMemo<AssetAdministrationService>(
     () => ({
       async download(id, signal) {
@@ -111,18 +118,59 @@ function AssetAdministrationPreview() {
         }
         const value: AssetCandidate = {
           id: crypto.randomUUID(),
-          name: input.file.name,
+          name: input.name ?? input.file.name.replace(/\.[^.]*$/, ""),
           kind: input.kind,
           category: input.category,
-          status: "pending",
-          hidden: true,
+          tags: input.tags ?? [],
+          status: input.replaces ? "approved" : "pending",
+          hidden: !input.replaces,
           deleted: false,
           removedFromProjects: false,
           thumbnail: null,
-          validation: ["Pending validation"],
-          actions: ["delete"],
+          validation: input.replaces ? [] : ["Pending validation"],
+          actions: input.replaces ? ["hide", "delete"] : ["delete"],
         };
-        records.current = { ...records.current, assets: [...records.current.assets, value] };
+        records.current = {
+          ...records.current,
+          policy: includeTags(records.current.policy, value.tags),
+          assets: [
+            ...records.current.assets.map((asset): AssetCandidate =>
+              asset.id === input.replaces
+                ? { ...asset, hidden: true, deleted: true, actions: ["remove"] }
+                : asset,
+            ),
+            value,
+          ],
+        };
+        return { ok: true, value };
+      },
+      async updateDetails(id, details) {
+        const previous = records.current.assets.find((asset) => asset.id === id);
+        if (!previous || previous.deleted || failure === "save")
+          return { ok: false, kind: "unavailable", message: "The details could not be saved." };
+        const value = {
+          ...previous,
+          ...details.review,
+          name: details.name,
+          category: details.category,
+          ...(details.tags ? { tags: details.tags } : {}),
+        };
+        records.current = {
+          ...records.current,
+          policy: includeTags(records.current.policy, value.tags),
+          assets: records.current.assets.map((asset) => (asset.id === id ? value : asset)),
+        };
+        return { ok: true, value };
+      },
+      async removeTag(id, tag) {
+        const previous = records.current.assets.find((asset) => asset.id === id);
+        if (!previous || previous.deleted || failure === "save")
+          return { ok: false, kind: "unavailable", message: "The tag could not be removed." };
+        const value = { ...previous, tags: (previous.tags ?? []).filter((other) => other !== tag) };
+        records.current = {
+          ...records.current,
+          assets: records.current.assets.map((asset) => (asset.id === id ? value : asset)),
+        };
         return { ok: true, value };
       },
       async review(id, input) {
@@ -180,14 +228,16 @@ function AssetAdministrationPreview() {
   // Keep scenario controls outside the reusable screen and show the simulated account explicitly
   return (
     <div className="asset-admin-preview">
-      <WorkspaceHeader
-        account={role === "Signed out" ? null : { displayName, role }}
-        homeHref="/"
-        onSignOut={() => {
-          setClosed(true);
-          setRole("Signed out");
-        }}
-      />
+      <div className="asset-admin-preview-header">
+        <WorkspaceHeader
+          account={role === "Signed out" ? null : { displayName, role }}
+          homeHref="/"
+          onSignOut={() => {
+            setClosed(true);
+            setRole("Signed out");
+          }}
+        />
+      </div>
 
       {role === "Signed out" && (
         <section className="asset-admin asset-admin-denied">

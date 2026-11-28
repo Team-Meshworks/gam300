@@ -13,9 +13,15 @@ export const modules = {
     packages: [],
     public: ["shared/network/abort-signals.ts"],
   },
+  player: {
+    paths: ["shared/player/"],
+    uses: ["preview", "project", "catalogue", "asset-loading", "network"],
+    packages: ["react", "three"],
+    public: ["shared/player/ExhibitionPlayer.tsx", "shared/player/player-snapshot.ts"],
+  },
   visitor: {
     paths: ["visitor/"],
-    uses: ["project", "catalogue", "asset-loading", "network"],
+    uses: ["project", "catalogue", "network", "player"],
     packages: ["react", "react-dom", "three"],
     public: [],
   },
@@ -28,6 +34,7 @@ export const modules = {
       "shared/project/attached-transforms.ts",
       "shared/project/starting-view.ts",
       "shared/project/legacy-scene-import.ts",
+      "shared/project/legacy-scene-types.ts",
       "shared/project/project-content.ts",
       "shared/project/project-appearance.ts",
       "shared/project/room-placement.ts",
@@ -59,19 +66,46 @@ export const modules = {
   "asset-loading": {
     paths: [
       "shared/asset-runtime/ModelCache.ts",
+      "shared/asset-runtime/scene-lighting.ts",
+      "shared/asset-runtime/hotspot-sprite.ts",
       "shared/asset-runtime/room-entrances.ts",
       "shared/asset-runtime/exhibit-appearance.ts",
       "shared/asset-runtime/text-texture.ts",
+      "shared/asset-runtime/display-text.ts",
       "shared/asset-runtime/display-layout.ts",
+      "shared/asset-runtime/display-surface.ts",
+      "shared/asset-runtime/stand-video.ts",
     ],
     uses: ["catalogue", "network", "project"],
     packages: ["three"],
     public: [
       "shared/asset-runtime/ModelCache.ts",
+      "shared/asset-runtime/scene-lighting.ts",
+      "shared/asset-runtime/hotspot-sprite.ts",
       "shared/asset-runtime/room-entrances.ts",
       "shared/asset-runtime/exhibit-appearance.ts",
       "shared/asset-runtime/text-texture.ts",
+      "shared/asset-runtime/display-text.ts",
       "shared/asset-runtime/display-layout.ts",
+      "shared/asset-runtime/display-surface.ts",
+      "shared/asset-runtime/stand-video.ts",
+    ],
+  },
+  preview: {
+    paths: ["shared/preview/"],
+    uses: ["project"],
+    packages: ["react", "three"],
+    public: [
+      "shared/preview/FpsControls.ts",
+      "shared/preview/active-clock.ts",
+      "shared/preview/interaction-session.ts",
+      "shared/preview/rule-dispatch.ts",
+      "shared/preview/preview-start.ts",
+      "shared/preview/walk-space.ts",
+      "shared/preview/room-acoustics.ts",
+      "shared/preview/non-blocking.ts",
+      "shared/preview/MobileControls.tsx",
+      "shared/preview/preview.css",
     ],
   },
   input: {
@@ -93,12 +127,13 @@ export const modules = {
   },
   rendering: {
     paths: ["editor/graphics/", "editor/controls/"],
-    uses: ["project", "catalogue", "input", "asset-loading"],
+    uses: ["project", "catalogue", "asset-loading", "preview"],
     packages: ["three"],
     public: [
       "editor/graphics/scene.ts",
       "editor/graphics/modeManager.ts",
       "editor/graphics/library-previews.ts",
+      "editor/graphics/project-panorama.ts",
     ],
   },
   persistence: {
@@ -109,9 +144,8 @@ export const modules = {
       "editor/persistence/server-project-session.ts",
       "editor/persistence/server-project-read.ts",
       "editor/persistence/server-assets.ts",
-      "editor/persistence/local-drafts.ts",
+      "editor/persistence/recovery-session.ts",
       "editor/persistence/project-files.ts",
-      "editor/persistence/server-autosave.ts",
     ],
   },
   "ui-foundation": {
@@ -119,6 +153,7 @@ export const modules = {
     uses: [],
     packages: [
       "react",
+      "skullet",
       "@fortawesome/react-fontawesome",
       "@fortawesome/free-solid-svg-icons",
       "@iconify/react",
@@ -126,28 +161,36 @@ export const modules = {
     ],
     public: [
       "shared/ui/Button.tsx",
+      "shared/ui/LoadingSkeleton.tsx",
       "shared/ui/Select.tsx",
       "shared/ui/Field.tsx",
       "shared/ui/Avatar.tsx",
       "shared/ui/Tabs.tsx",
+      "shared/ui/SelectionBar.tsx",
+      "shared/ui/SelectionToggle.tsx",
       "shared/ui/Dialog.tsx",
       "shared/ui/useModal.ts",
       "shared/ui/PageState.tsx",
       "shared/ui/SearchField.tsx",
       "shared/ui/Table.tsx",
       "shared/ui/WorkspaceShell.tsx",
+      "shared/ui/assets/workspace-ambient-top.svg",
+      "shared/ui/assets/workspace-ambient-bottom.svg",
       "shared/ui/WorkspaceHeader.tsx",
       "shared/ui/foundation.css",
+      "shared/ui/inter-font.css",
     ],
   },
   editor: {
     paths: ["editor/"],
     uses: [
+      "player",
       "project",
       "catalogue",
       "input",
       "document",
       "rendering",
+      "preview",
       "persistence",
       "ui-foundation",
       "network",
@@ -174,6 +217,8 @@ export const modules = {
   checks: {
     paths: ["tests/"],
     uses: [
+      "preview",
+      "player",
       "visitor",
       "project",
       "catalogue",
@@ -252,7 +297,7 @@ export function scan(root = webRoot) {
     if (["virtual:asset-catalogue", "/@id/__x00__virtual:asset-catalogue"].includes(specifier)) {
       return "shared/asset-runtime/catalogue.ts";
     }
-    const clean = specifier.replace(/(?<=[^?#])[?#].*$/, "");
+    const clean = specifier.replace(/(?<=[^?#])[?#].*$/, "").replace(/^\/@id\/three$/, "three");
     const request = clean.startsWith("/") ? resolve(root, "editor", clean.slice(1)) : clean;
     const found = ts.resolveModuleName(
       request,
@@ -374,7 +419,10 @@ export function scan(root = webRoot) {
                 "tests/interaction-navigation.check.mjs",
                 "tests/caching.measure.mjs",
               ].includes(file) && ["threePath", "loaderPath"].includes(argument?.getText(source));
-            const cacheProbe = file === "tests/caching.check.mjs";
+            const cacheProbe = [
+              "tests/caching.check.mjs",
+              "tests/model-preparation.check.mjs",
+            ].includes(file);
             const hotspotProbe = [
               "tests/hotspot-placement.check.mjs",
               "tests/hotspot-rendering.check.mjs",

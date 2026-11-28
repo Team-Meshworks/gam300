@@ -6,6 +6,8 @@ export type AssetCandidate = Readonly<{
   name: string;
   kind: CatalogueAsset["kind"];
   category: string | null;
+  // Era and theme tags from the shared list; older servers omit them
+  tags?: readonly string[];
   inspectionUrl?: string | null;
   sha256?: string;
   source?: string | null;
@@ -33,13 +35,34 @@ export type AssetAdministrationData = Readonly<{
     canSubmit: boolean;
     canSubmitByKind?: Readonly<Partial<Record<CatalogueAsset["kind"], boolean>>>;
     canForceRemove: boolean;
+    // The shared tag list; saving a new tag on an asset adds it here for everyone
+    tags?: readonly string[];
+    maxTags?: number;
+    maxTagLength?: number;
   }>;
 }>;
 
 // Preserve server failures as distinct states so the screen can retry without inventing a successful save
 export type AssetAdministrationResult<T> =
   | { ok: true; value: T }
-  | { ok: false; kind: "denied" | "unavailable" | "invalid"; message: string };
+  | { ok: false; kind: "denied" | "unavailable" | "invalid" | "unknown"; message: string };
+
+export type AssetReview = { source: string; license: string; reviewNotes: string };
+export type AssetDetails = {
+  name: string;
+  kind: AssetCandidate["kind"];
+  category: string | null;
+  review: AssetReview;
+  // Omitted when unchanged, so the server keeps whatever tags the asset has now
+  tags?: readonly string[];
+  // What the editor opened with; the server rejects the save if those fields changed since
+  expected?: {
+    name: string;
+    category: string | null;
+    review: AssetReview;
+    tags: readonly string[];
+  };
+};
 
 // Return authoritative records after mutations; screens never infer approval from an upload
 // Implementations must enforce account permissions and validate bytes on the server
@@ -49,10 +72,24 @@ export interface AssetAdministrationService {
   submit(
     input: {
       file: File;
+      name?: string;
       kind: CatalogueAsset["kind"];
       category: string | null;
-      review: { source: string; license: string; reviewNotes: string };
+      review: AssetReview;
+      tags?: readonly string[];
+      replaces?: string;
     },
+    signal: AbortSignal,
+  ): Promise<AssetAdministrationResult<AssetCandidate>>;
+  updateDetails(
+    id: string,
+    details: AssetDetails,
+    signal: AbortSignal,
+  ): Promise<AssetAdministrationResult<AssetCandidate>>;
+  // Names only the tag, so the server removes it from the asset's current tags without resending other details
+  removeTag(
+    id: string,
+    tag: string,
     signal: AbortSignal,
   ): Promise<AssetAdministrationResult<AssetCandidate>>;
   review(

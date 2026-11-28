@@ -1,3 +1,6 @@
+import { ProjectImageFields } from "./ProjectImageFields";
+import { SkeletonBox } from "skullet/react";
+import { LoadingSkeleton } from "../../shared/ui/LoadingSkeleton";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../../shared/ui/Button";
 import { Dialog } from "../../shared/ui/Dialog";
@@ -17,6 +20,7 @@ import {
   type PendingAssignmentEdit,
 } from "./assignment-edit";
 import { localDeadlineInput } from "./deadline";
+import { encodeProjectImage, type ProjectImage } from "./project-image";
 import { StudentSelector } from "./StudentSelector";
 import type { EligibleStudent } from "./new-project-form";
 
@@ -26,13 +30,19 @@ export function AssignmentEditDialog({
   details,
   onClose,
   onSaved,
+  field,
+  inline = false,
 }: {
+  inline?: boolean;
+  field?: "dueDate" | "description" | "instructions" | "image";
   classId: string;
   actorId: string;
   details: AssignmentDetails;
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imageType, setImageType] = useState<ProjectImage["type"]>(details.image?.type ?? "cover");
   const [title, setTitle] = useState(details.title);
   const [description, setDescription] = useState(details.description);
   const [instructions, setInstructions] = useState(details.instructions);
@@ -49,11 +59,22 @@ export function AssignmentEditDialog({
   const [message, setMessage] = useState("");
   const [attempt, setAttempt] = useState(0);
   const inFlight = useRef(false);
+  const inlineRoot = useRef<HTMLDivElement>(null);
+  const focusedInline = useRef(false);
+  useEffect(() => {
+    if (inline && phase === "ready" && !focusedInline.current) {
+      inlineRoot.current
+        ?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea")
+        ?.focus();
+      focusedInline.current = true;
+    }
+  }, [inline, phase]);
   const initialIds = details.projects
     .map((project) => project.studentId)
     .sort()
     .join(",");
   const dirty =
+    imageFile !== null ||
     title !== details.title ||
     description !== details.description ||
     instructions !== details.instructions ||
@@ -99,7 +120,12 @@ export function AssignmentEditDialog({
   }, [dirty, phase]);
   function close() {
     if (phase === "sending") return;
-    if (dirty && phase !== "unknown" && !window.confirm("Discard your unsaved project changes?"))
+    if (
+      !inline &&
+      dirty &&
+      phase !== "unknown" &&
+      !window.confirm("Discard your unsaved project changes?")
+    )
       return;
     onClose();
   }
@@ -128,7 +154,7 @@ export function AssignmentEditDialog({
       setMessage("Check the project details, due date and selected enrolled students.");
       return;
     }
-    const request = retry
+    const baseRequest: PendingAssignmentEdit | null = retry
       ? pending
       : {
           actorId,
@@ -144,12 +170,23 @@ export function AssignmentEditDialog({
             studentIds: [...selected],
           },
         };
-    if (!request) return;
+    if (!baseRequest) return;
+    let request: PendingAssignmentEdit = baseRequest;
     inFlight.current = true;
     let safelyStored = false;
     setPhase("sending");
     setMessage("");
     try {
+      if (!retry && imageFile) {
+        try {
+          const image = await encodeProjectImage(imageFile, imageType);
+          request = { ...request, body: { ...request.body, image } };
+        } catch (error) {
+          setPhase("ready");
+          setMessage(error instanceof Error ? error.message : "Choose a valid project image.");
+          return;
+        }
+      }
       const result = await navigator.locks.request(
         assignmentEditKey(actorId, details.assignmentId),
         async () => {
@@ -248,13 +285,26 @@ export function AssignmentEditDialog({
       inFlight.current = false;
     }
   }
+  const showAll = !field || Boolean(pending);
   const missing = selected.filter(
     (id) => students && !students.some((student) => student.id === id),
   );
-  return (
-    <Dialog title="Edit project details" onClose={close}>
+  const heading =
+    field === "dueDate"
+      ? "Edit Due Date"
+      : field === "description"
+        ? "Edit Project Description"
+        : field === "instructions"
+          ? "Edit Project Instructions"
+          : field === "image"
+            ? "Change image"
+            : "Edit project details";
+  const content = (
+    <>
       {message && <p role="alert">{message}</p>}
-      {phase === "loading" && <p role="status">Loading students…</p>}
+      {phase === "loading" && !inline && field !== "image" && (
+        <LoadingSkeleton label="Loading students" />
+      )}
       {phase === "error" && (
         <Button
           onClick={() => {
@@ -283,55 +333,84 @@ export function AssignmentEditDialog({
         </section>
       )}
       <fieldset disabled={phase !== "ready"}>
-        <Field id="edit-assignment-title" label="Project title" required>
-          <input
-            id="edit-assignment-title"
-            value={title}
-            onChange={(event) => setTitle(event.target.value)}
-            maxLength={120}
-          />
-        </Field>
-        <Field id="edit-assignment-due" label="Due date and time" required>
-          <input
-            id="edit-assignment-due"
-            type="datetime-local"
-            value={dueDate}
-            onChange={(event) => setDueDate(event.target.value)}
-          />
-        </Field>
-        <Field id="edit-assignment-description" label="Project description" required>
-          <textarea
-            id="edit-assignment-description"
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-          />
-        </Field>
-        <Field id="edit-assignment-instructions" label="Project instructions" required>
-          <textarea
-            id="edit-assignment-instructions"
-            value={instructions}
-            onChange={(event) => setInstructions(event.target.value)}
-          />
-        </Field>
-        {students && (
+        {field === "image" &&
+          (phase === "loading" ? (
+            <div
+              className="sp-image-fields-loading"
+              role="status"
+              aria-label="Loading project image"
+              aria-busy="true"
+            >
+              <SkeletonBox width="40%" height={18} radius={4} />
+              <SkeletonBox width="100%" height={44} radius={12} />
+              <SkeletonBox width="55%" height={18} radius={4} />
+            </div>
+          ) : (
+            <ProjectImageFields
+              imageType={imageType}
+              onType={setImageType}
+              imageFile={imageFile}
+              onFile={setImageFile}
+            />
+          ))}
+        {showAll && (
+          <Field id="edit-assignment-title" label="Project title">
+            <input
+              id="edit-assignment-title"
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              maxLength={120}
+            />
+          </Field>
+        )}
+        {(showAll || field === "dueDate") && (
+          <Field id="edit-assignment-due" label="Due date and time">
+            <input
+              id="edit-assignment-due"
+              type="datetime-local"
+              value={dueDate}
+              onChange={(event) => setDueDate(event.target.value)}
+            />
+          </Field>
+        )}
+        {(showAll || field === "description") && (
+          <Field id="edit-assignment-description" label="Project description">
+            <textarea
+              id="edit-assignment-description"
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+            />
+          </Field>
+        )}
+        {(showAll || field === "instructions") && (
+          <Field id="edit-assignment-instructions" label="Project instructions">
+            <textarea
+              id="edit-assignment-instructions"
+              value={instructions}
+              onChange={(event) => setInstructions(event.target.value)}
+            />
+          </Field>
+        )}
+        {showAll && students && (
           <StudentSelector
             students={students}
             selected={selected}
             onChange={(ids) => setSelected([...ids])}
           />
         )}
-        {missing.map((id) => (
-          <p key={id}>
-            A previously assigned student is no longer enrolled.{" "}
-            <Button onClick={() => setSelected((ids) => ids.filter((value) => value !== id))}>
-              Remove{" "}
-              {details.projects.find((project) => project.studentId === id)?.studentName ??
-                "student"}
-            </Button>
-          </p>
-        ))}
+        {showAll &&
+          missing.map((id) => (
+            <p key={id}>
+              A previously assigned student is no longer enrolled.{" "}
+              <Button onClick={() => setSelected((ids) => ids.filter((value) => value !== id))}>
+                Remove{" "}
+                {details.projects.find((project) => project.studentId === id)?.studentName ??
+                  "student"}
+              </Button>
+            </p>
+          ))}
       </fieldset>
-      <div className="sp-actions">
+      <div className={`sp-actions${field === "image" ? " sp-form-dialog-actions" : ""}`}>
         <Button disabled={phase === "sending"} onClick={close}>
           Cancel
         </Button>
@@ -357,6 +436,28 @@ export function AssignmentEditDialog({
           </Button>
         )}
       </div>
+    </>
+  );
+  // Reuse the same request and recovery controls in either presentation
+  return inline ? (
+    <div
+      ref={inlineRoot}
+      className="sp-assignment-inline"
+      role="group"
+      aria-label={heading}
+      aria-busy={phase === "loading"}
+    >
+      {content}
+    </div>
+  ) : (
+    <Dialog
+      title={heading}
+      variant={field === "image" ? "admin" : "account"}
+      className={`sp-assignment-edit-dialog${field === "dueDate" ? " sp-assignment-edit-dialog--date" : field === "image" ? " sp-project-image-dialog sp-dialog--form" : ""}`}
+      closeDisabled={phase === "sending"}
+      onClose={close}
+    >
+      {content}
     </Dialog>
   );
 }

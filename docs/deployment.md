@@ -2,19 +2,22 @@
 
 | Branch | GitHub environment | VM URL                     | Private application port |
 | ------ | ------------------ | -------------------------- | ------------------------ |
-| `dev`  | `development`      | https://51.79.242.181:8443 | `127.0.0.1:8082`         |
-| `main` | `production`       | https://51.79.242.181      | `127.0.0.1:8081`         |
+| `dev`  | `development`      | https://team32.dp-ext8.com:8443 | `127.0.0.1:8082`         |
+| `main` | `production`       | https://team32.dp-ext8.com      | `127.0.0.1:8081`         |
+
+On 10 November 2026 the domain gateway was activated. Production remained on the older
+web-only release `4f5fa8c98e2556419d23b38f334b017280429feb`; development remained on
+full-stack release `a5fb998dca0b7ff8fffd8c9dd985a64819a8d0c3`. No application image
+or database was promoted, and existing publication and QR records were not rewritten.
 
 Integrate feature work into `dev`. Release through a `dev` to `main` pull request.
-CI runs automatically only after pushes to `dev` or `main`, including merge commits.
-Pull requests do not start CI. Manual CI dispatch runs test jobs on the selected
-branch, including feature and hardening branches. Publishing remains restricted to
-`dev` and `main`. Deployment is a separate manual action and never rebuilds the image.
+CI runs read-only checks on pull requests into `dev` and `main`. Pushes to either
+branch, including merge commits, run full validation before image publication.
+Manual dispatch also runs full validation on feature branches. Deployment is a
+separate manual action that consumes the verified image.
 
-The promotion rule still requires a PR into `main` to come from this repository's
-`dev` branch. Removing PR-triggered CI also removes its automatic source-branch
-check, so reviewers must verify the source repository and branch before merging.
-This is a manual safeguard, not an equivalent automated enforcement mechanism.
+The promotion rule requires a PR into `main` to come from this repository's
+`dev` branch. Reviewers verify the source repository and branch before merging.
 The GitHub environments allow only their matching branches.
 
 CI builds `dev` with `NODE_ENV=development` and Vite's `development` mode, including
@@ -62,8 +65,9 @@ The Dockerfile builds with pinned Node/npm and serves the result through pinned 
 The launchers restore Git LFS delivery assets and check prerequisites. The container
 build runs lint, formatting, browser-policy and unit tests, TypeScript and build
 checks before the web service starts. Real browser proof runs separately on a
-non-root sandbox-capable host. CI sets `RUN_BUILD_CHECKS=false` after its source
-checks pass, then tests the final Caddy image from that host. Host Node/npm and
+non-root sandbox-capable host. CI sets `RUN_BUILD_CHECKS=false` and runs the source
+checks alongside packaging. The image still typechecks its own inputs before bundling.
+CI tests the final Caddy image from that host. Host Node/npm and
 Chrome are unnecessary just to start the container. This launcher starts the web service
 only; use the API Compose configuration below to include PostgreSQL and the API required
 for authoring.
@@ -172,30 +176,39 @@ Do not add `--volumes` when keeping project or account data.
 
 ## What CI does
 
-`.github/workflows/ci.yml` runs automatically on pushes to `main` or `dev`.
-Manual `workflow_dispatch` also runs validation on other branches; PRs do not
-trigger runs. Only `main` and `dev` runs publish an image. CI restores LFS and
-locked dependencies; checks formatting, lint, asset
-integrity, deployment isolation/rollback and unit tests; builds the image; and runs the
-authoring and recovery/file checks against Vite's development server and deployment checks against the
-image, including its real web-server configuration. The packaged-build browser check verifies
-that the sample control loads its project in development and is absent in production.
-The Docker build includes TypeScript checking. Both build modes retain the 500 kB
-JavaScript chunk-budget check.
+Pushes to `main` and `dev` and manual dispatches run the full build and regression suites.
+Pull requests targeting either branch get a read-only web check. Oxlint, Bun type checking,
+Vitest and both Vite builds run in parallel with the other source checks. For PRs that only
+edit web unit tests or TypeScript modules with a colocated test, Vitest runs the changed tests,
+each changed module's colocated test, and tests related through its import graph. Documentation
+and registered browser fixtures add no Vitest tests to a PR. An unknown input or a full run
+exercises the entire unit suite.
+The native builds and standalone Docker build also typecheck. npm installs the pinned Bun binary.
+The release image is built concurrently with the source checks and is tested behind Caddy.
+Both build modes enforce the 500 kB JavaScript chunk budget.
 
-Lint, formatting and the full web unit suite run once on Linux. Native Windows and macOS jobs retain setup,
-dependency-boundary, browser-policy and build checks. Module-removal experiments run when
-architecture tooling, package manifests, compiler/build configuration or CI changes,
-and on manual runs. Every run still checks live imports for forbidden dependencies
-and cycles. CI generates the detailed architecture graph as a test artifact; comment
-and line-number changes do not require regenerating a tracked graph to pass.
+The PR selector skips the frontend browser fixtures for documentation, web unit-test and
+C# test-only changes. C# test edits still run all server shards. The selector chooses
+the groups that own changed browser entry scripts, nested fixtures or preview HTML routes. Application code,
+shared helpers, configuration, assets, server changes and an unavailable comparison run the
+full browser set. Each browser group runs against its own Vite server. The catalog in
+[`browser-checks.json`](../.github/ci/browser-checks.json) records seconds per command, its
+optional route and any nested fixture paths. List a nested fixture under every group that uses it.
+Leave shared infrastructure and inputs also consumed by C# outside those lists so that CI runs
+the full suites for those changes. CI assigns the longest commands first to the least-loaded of six runners.
+Player walking runs independently from the preview parity checks. Locally, `npm run test:player-parity` runs both.
+CI schedules the desktop, phone and tablet editor checks separately. `npm run test:browser`
+runs all three, including both orientations on each mobile device.
+Each group retains logs, screenshots and measured durations in `browser-seconds.tsv`.
+Update the catalog with representative full-run timings when the workload changes.
 
-Browser, integration, caching, recovery and history checks run in six grouped fixture jobs
-against Vite. Each script retains its own URL and evidence; a group continues after a script
-failure and fails overall. Workspace routes and the admin dashboard run against the packaged
-Caddy application. The caching check verifies GLB HTTP revalidation; `npm run measure:caching`
-remains an on-demand benchmark. Publishing waits for every fixture job and all required build/test
-jobs; the architecture proof may be skipped only when its selector reports it unnecessary.
+Windows and macOS validate setup, dependency boundaries, browser policy and native builds
+on full runs. Every source check validates imports and cycles. The separate module-removal
+proof runs on architecture tooling, dependency, build configuration or CI planner changes,
+and on manual runs. Two jobs divide the modules. The first also checks the unmodified
+application and exercises the forbidden-import probes. The packaged checks exercise workspace
+routes, the admin dashboard, development-only sample controls and the real Caddy configuration. Publishing requires
+successful source, packaging, native, server, fixture and applicable architecture checks.
 CI reuses the runner's Chrome only when browser verification passes the version and
 sandbox policy. Otherwise it restores or downloads the pinned official Chrome `.deb`,
 checks its SHA-256, installs it and verifies the browser again. Package absence, hash
@@ -205,13 +218,33 @@ action's package version and hash together when raising the security floor.
 The recovery check includes place–move–undo–save–reload and JSON transfer into a fresh
 browser context. Its output and the editor check output are retained under `apps/web/test-results/`.
 
-The server job uses the SDK pinned in `apps/server/global.json`, locked NuGet restore,
-Release build, both C# format checks, migration checks and the complete TUnit suite.
-Its disposable PostgreSQL 18.6 service publishes only to loopback and uses synthetic
-test credentials. The suite applies migrations in isolated schemas and includes the
-existing Chrome account flow. Test reports and browser-version evidence are retained
-for 14 days. The separate account cold-restart acceptance remains a local operator check;
-see the [server setup](../apps/server/README.md).
+The packaged checks copy `/srv` and `/srv-restricted` from the editor image into separate
+runner temporary directories. `checks-<sha>` retains package logs, validation results, screenshots
+and the test CA certificate. `source-<sha>` retains the web check logs, JUnit XML and architecture
+graphs. Both jobs upload available diagnostics on failure.
+After the Caddy access and browser checks pass, `web-<sha>` contains one copy of the
+verified public web root for 14 days, including on manual feature-branch runs. QA and M3
+reviewers can extract it and serve the static files. Signed-in authoring and catalogue
+access require the API, database and authenticated gateway.
+
+CI #421 stored 128.38 MiB in `checks-<sha>`. Its ZIP contained 118.54 MiB of compressed
+restricted files, two 3.57 MiB public trees and 2.63 MiB of diagnostics. Using those
+entries, the two new archives would total about 6.21 MiB plus ZIP overhead and the new
+catalogue test log. That saves about 122 MiB and projects 607.6 MiB of stored artifacts
+for a comparable run, down from 729.71 MiB. Organization billing covers a different scope.
+[Baseline run and artifacts](https://github.com/Team-Meshworks/gam300/actions/runs/44320426331)
+
+Three server test runners each use a disposable, loopback-only PostgreSQL 18.6 service on
+a memory-backed volume. Each restores NuGet, installs web dependencies and extracts Caddy in parallel.
+The Release build packages the installed GLB validator and checks it against a real model before
+discovering the full TUnit inventory. The planner distributes serialized browser work before
+filling each runner by recorded group duration. Opt-in `ClassName.DisplayName` timings in
+`server-browser-seconds.json` allow independent browser cases to be assigned separately.
+Unlisted cases stay with their class. The format
+checks run once alongside project-format validation. EF migration checks run once on the first
+server runner. Each runner verifies its TRX against its selected cases. All three runners must report
+the same partition digest, verifying all UIDs. Full runs always exercise every shard. PRs also exercise every shard for
+changes outside documentation, web unit tests and registered frontend browser fixtures. See the [server guide](../apps/server/README.md#toolchain-and-checks).
 
 The check job has no package-write permission. After a successful push or manual run on
 `dev` or `main`, and after the web, native compatibility and server jobs pass, a separate
@@ -222,6 +255,27 @@ test/web artifacts for 14 days and the small release bundle for 90 days. Retain 
 images and release bundles needed for reviewed recovery; old images may become unavailable.
 Feature branches can run validation through manual dispatch; run the relevant checks
 locally before requesting review.
+
+**Private GHCR handoff proposal.** The package API returned 403 for `gam300` with the
+available credential, which lacks `read:packages`. Its 404 for the proposed `gam300-ci`
+package leaves staging visibility and Actions grants unverified. Before enabling staging,
+verify private package visibility and repository access. Grant staging writes only on a
+push or manual dispatch of `dev` or `main` in `Team-Meshworks/gam300`. Run that job on
+a GitHub-hosted runner. Feature, PR and fork checks need only read access.
+[GitHub package access settings](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+
+Record the three tested local image IDs and match each against its staging manifest's
+config digest. Pass those immutable manifest references, the producing run and attempt,
+and deployment files to the gated publisher. After all required checks pass, including
+the selected architecture proof, copy each manifest by digest into the release package.
+Require all three destination digests to match before writing `release.json`.
+Test a publish-only retry with an earlier producer attempt and keep staging data available
+for at least the current two-day retry window. Deployment continues to use the manual
+environment gate, current branch head, selected CI run and release-package digests.
+
+To roll back the archive layout, revert this workflow change through review and rerun CI.
+That restores both public copies and the raw restricted catalogue to future private
+diagnostic archives.
 
 Superseded CI runs are cancelled. Deployments are serialized per environment, and a VM
 file lock also prevents concurrent changes to the same deployment.
@@ -245,7 +299,7 @@ gh workflow run ci.yml --ref dev
 ```
 
 Choose `dev` for a development release or `main` for a production release.
-Feature-branch checks must be run locally. Merging into either supported branch
+Feature branches can also be selected for manual validation. Merging into either supported branch
 automatically runs CI on the resulting commit. Deployment requires the selected
 run to match the current branch head and deploys that run's tested images.
 
@@ -275,12 +329,60 @@ PostgreSQL only and takes a fresh private backup of the actual retained database
 `backups/` before candidate startup. Every attempt, including a retry, takes a new
 backup. Database volumes are preserved after failures.
 
+**Development cutover.** The same manual **Deploy** button handles the create pause.
+After pulling all three images, the runner pauses project creation, duplication and
+class creation on both development HTTPS addresses. These routes return 503 with
+`Retry-After: 120`. Authenticated legacy-resolution PUTs are also paused. The
+runner backs up the outer Caddyfile before installing the development imports on an
+existing VM. The pause marker lives in the outer gateway's persistent configuration
+volume, so the block also applies while the application gateway is stopped.
+
+The runner drains the application gateway before stopping the API. It keeps a private
+`before-<commit>-clean.*.dump` before installing the insert guards on `projects`
+and `classrooms`. Every attempt then takes a `before-<commit>-guarded.*.dump`
+under those guards and reads the archive with `pg_restore`. A retry keeps the
+guards from the failed attempt in place. The guarded dump contains the triggers.
+Use these labels and the recovery procedure below when selecting a backup.
+
+The API starts after migrations, grants and insert-guard installation complete.
+Once the public and internal checks pass, Deploy verifies zero-row inserts as
+the API role, removes the gateway pause and checks the create routes. The canonical
+domain must return the Spatia session challenge to an anonymous create. An IP
+alias excluded by the API host allowlist may return 400 after the pause is lifted.
+If a health check fails, leave the pause in place and retry **Deploy** with the
+successful CI run for the current `dev` head.
+
+For a signed-in development smoke check, configure both `DEPLOY_SMOKE_USERNAME`
+and `DEPLOY_SMOKE_PASSWORD` as secrets in the GitHub `development` environment
+for a dedicated low-privilege creator account. Deploy signs in, reads the current
+session and verifies access to the project list before reopening. A partial pair
+fails preflight. With both absent, Deploy records the signed-in check as skipped.
+
 A failed backup, startup or health check leaves the API and application gateway stopped;
 the deployment does not restart an older API against the retained database. A subsequent
 successful CI release for the current branch head can be deployed normally. A successful
 rollout removes an obsolete `server-recovery-required` marker; existing recovery records
 and backups are retained. Editor-only releases retain their runtime rollback. An interrupted
 process may leave candidate services running; inspect their state before recovery.
+
+Deploy the receipt and generation migrations with the API before serving clients that use
+server-backed creation recovery. The deployment checks the anonymous creation-operation
+route and a bodyless legacy-resolution PUT through both the public and inner gateways. Both
+must return 401 with the `SpatiaSession` challenge, distinguishing the application response
+from an outer Basic challenge. The checks use no application credentials and make no writes.
+After migrations and grants, the database setup selects receipt fields and all nine
+`public.legacy_creation_bindings` columns with `LIMIT 0` as the API role. Missing columns or
+insufficient read permission stop startup. Apply `20261114170716_AddLegacyCreationBindings`
+with the receipt and generation migrations. The legacy-binding migration does not backfill
+historical creates. Downgrades are blocked when the respective history exists.
+
+Stop and drain old hosts and unkeyed writers during rollout, before enabling the release or
+header-only keys. Old hosts could ignore the header or accept an unkeyed request without a
+resolution. After the upgraded fleet is serving, unchanged integrations may resume and use
+the explicit resolution flow. Clients can prepare body keys where supported. A new key cannot
+identify an earlier unkeyed commit. Older server binaries cannot safely replace the upgraded
+server after the migrations. Review backup and forward recovery before rollout, and follow the
+[creation recovery contract](api-recovery.md#project-and-class-creation) for pre-upgrade work.
 
 Do not blindly restore a backup: migrations are not reversed and restoring a backup can
 discard later writes. Database restoration requires a reviewed procedure during downtime.
@@ -311,10 +413,22 @@ only public UI files and cannot serve the catalogue; use `compose.server.yaml` f
 asset access. Vite's local development/preview server is not the deployment access boundary.
 Run `node apps/web/tests/restricted-catalogue.check.mjs` to check both build modes, and after
 an editor build run `CADDY_BINARY=/path/to/caddy node deploy/restricted-assets.check.mjs` to
-verify direct byte denial and authenticated delivery with the pinned Caddy version.
+verify direct byte denial, authenticated delivery, both organization deletion methods and a
+legacy-resolution PUT through the pinned Caddy gateways. The browser uses POST for deletion;
+versioned DELETE remains compatible.
 CI also checks the real image's separate roots and an anonymous GLB request against the
 API stack. These access controls do not approve redistribution: SCRUM-73 still requires
 redistribution-ready replacements before the development catalogue is publication-ready.
+
+The in-progress development publication integration captures referenced built-in delivery
+bytes in private, immutable, content-addressed PostgreSQL blobs after verifying their manifest
+hash. Each asset is linked to its publication and served only after normal publication access
+and membership checks; an unlisted link permits anonymous recipients to read its assets.
+Approved database assets continue through their existing path. Production does not resolve
+or serve built-in development publication assets. Apply the
+`20261109000000_AddDevelopmentPublicationAssets` migration before running this integration,
+and include retained blobs in database backups and restore checks. Sample redistribution
+terms remain unconfirmed; this integration is not rights approval or evidence of deployment.
 
 ## VM setup
 
@@ -329,6 +443,21 @@ Port 80 must remain reachable for ACME validation. This works without a purchase
 See [Let's Encrypt IP certificates](https://letsencrypt.org/2026/01/15/6day-and-ip-general-availability)
 and [Caddy TLS configuration](https://caddyserver.com/docs/caddyfile/directives/tls).
 
+The live gateway serves the domain using a standard Let's Encrypt certificate and retains
+IP routes and wiki routing. Its certificate volume must persist for automatic renewal.
+The observed domain certificate has Let's Encrypt YE1 issuer, the domain as CN and SAN,
+and expires 7 February 2027. The production outer Basic gate was removed; Spatia's session
+and API authorization remain in force. Development's `PUBLICATION_ORIGIN` is the domain
+URL on port 8443. The deployment script sets the API host allowlist from that URL.
+
+Both GitHub environment `APP_URL` variables were updated to the domain URLs and read back.
+Server deployment derives `PUBLICATION_ORIGIN` from `APP_URL`; maintain those values when
+deploying. Before future gateway changes, back up its files and validate the candidate
+Caddy configuration before recreation (its admin API is disabled). Preserve the
+certificate volume and wiki routing, then verify HTTPS, both app routes and authorization.
+The 10 November gateway backup is `/home/vthere-runner/vthere/gateway/domain-backup.PtGFGK`
+(root-owned, mode 700). The local SSH key path is `C:/Users/dalto/.ssh/gam300-deploy`.
+
 Create a private gateway directory on the VM and copy `deploy/gateway.compose.yaml`,
 `deploy/gateway.Caddyfile` and `deploy/.env.example` there. Rename the example to `.env`,
 set `SITE_IP` and restrict the file to its owner. The app's `/login` page handles
@@ -341,7 +470,8 @@ docker compose -f gateway.compose.yaml up -d
 ```
 
 Existing outer gateways may retain HTTP Basic authentication in addition to Spatia's
-application login. Ordinary app deployment does not change that separate gateway.
+application login. Development cutover installs its create rule in the development
+sites of that gateway and preserves the configured login and TLS settings.
 For a gated environment, set GitHub environment secrets `DEPLOY_BASIC_AUTH_USERNAME`
 and `DEPLOY_BASIC_AUTH_PASSWORD` to its existing Basic username and plaintext password
 (not the Caddy password hash). Leave both unset for an ungated environment.
@@ -351,7 +481,8 @@ must succeed through the gate, while a request without a Spatia session must sti
 return 401. Private loopback API probes receive no Basic credentials.
 
 These secrets must be configured before attempting a gated deployment. Store them as
-environment secrets, not variables. Development currently requires both names above.
+environment secrets, not variables. Check the live gateway before deciding whether an
+environment still requires them.
 A missing or incorrect pair fails the probes; it does not disable either login layer.
 
 The root `/` shows sign-in for signed-out users and routes signed-in creators and

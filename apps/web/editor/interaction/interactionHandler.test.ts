@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ProjectHotspot } from "../../shared/project/project-types";
 import { createInteractionHandler, type Interaction } from "./interactionHandler";
+import { createActionRunner } from "./actionHandler";
 import { DEFAULT_ELAPSED_SECONDS } from "./triggerHandler";
 
 const hotspots: readonly ProjectHotspot[] = [
@@ -19,6 +20,11 @@ const sceneStartInteraction: Interaction = {
 
 const elapsedInteraction: Interaction = {
   when: { type: "time-elapsed" },
+  do: { type: "print-hi" },
+};
+
+const touchInteraction: Interaction = {
+  when: { type: "visitor-touch", targetHotspotId: "crate-hotspot" },
   do: { type: "print-hi" },
 };
 
@@ -42,33 +48,45 @@ describe("interaction handler", () => {
   });
 
   it("continues after an action throws", () => {
-    const runAction = vi.fn().mockImplementationOnce(() => {
-      throw new Error("action failed");
-    });
+    const controller = new AbortController();
+    const cancelled = new DOMException("Spatial playback was cancelled", "AbortError");
+    controller.abort(cancelled);
+    const moved = vi.fn();
+    const runner = createActionRunner({ goToScene: () => false, goToViewpoint: moved }, (id) =>
+      id === "spatial"
+        ? {
+            url: "/spatial.m4a",
+            loop: false,
+            volume: 1,
+            play: controller.signal.throwIfAborted.bind(controller.signal),
+          }
+        : undefined,
+    );
+    const runAction = vi.spyOn(runner, "run");
     const handler = createInteractionHandler(
-      [sceneStartInteraction, sceneStartInteraction],
+      [
+        {
+          when: sceneStartInteraction.when,
+          do: { type: "move-to-viewpoint", viewpointId: "first" },
+        },
+        {
+          when: sceneStartInteraction.when,
+          do: { type: "play-audio", mediaId: "spatial" },
+        },
+        {
+          when: sceneStartInteraction.when,
+          do: { type: "move-to-viewpoint", viewpointId: "next" },
+        },
+      ],
       hotspots,
-      recorder(runAction),
+      runner,
     );
 
     handler.sceneStarted();
 
-    expect(runAction).toHaveBeenCalledTimes(2);
-  });
-
-  it("runs only the click interactions for the clicked object", () => {
-    const runAction = vi.fn();
-    const handler = createInteractionHandler(
-      [clickInteraction, sceneStartInteraction],
-      hotspots,
-      recorder(runAction),
-    );
-
-    handler.objectClicked("other");
-    expect(runAction).not.toHaveBeenCalled();
-
-    handler.objectClicked("crate");
-    expect(runAction).toHaveBeenCalledExactlyOnceWith(clickInteraction.do);
+    expect(runAction.mock.results.map(({ type }) => type)).toEqual(["return", "throw", "return"]);
+    expect(runAction.mock.results[1]?.value).toBe(cancelled);
+    expect(moved.mock.calls).toEqual([["first"], ["next"]]);
   });
 
   it("matches click rules and hotspots case-insensitively in author order", () => {
@@ -82,11 +100,13 @@ describe("interaction handler", () => {
       do: { type: "open-link", url: "https://example.com/second" },
     };
     const handler = createInteractionHandler(
-      [first, clickInteraction, second],
+      [first, clickInteraction, sceneStartInteraction, second],
       hotspots,
       recorder(runAction),
     );
 
+    handler.objectClicked("other");
+    expect(runAction).not.toHaveBeenCalled();
     handler.objectClicked("CRATE");
 
     expect(runAction.mock.calls).toEqual([[first.do], [clickInteraction.do], [second.do]]);
@@ -125,6 +145,87 @@ describe("interaction handler", () => {
     expect(runAction).toHaveBeenCalledTimes(2);
   });
 
+  it("fires a touch rule on entry and re-arms after the visitor steps away", () => {
+    const runAction = vi.fn();
+    const touching = vi.fn((objectId: string) => objectId === "crate");
+    const handler = createInteractionHandler([touchInteraction], hotspots, recorder(runAction));
+
+    handler.update(0.016, touching);
+    expect(runAction).toHaveBeenCalledExactlyOnceWith(touchInteraction.do);
+    expect(touching).toHaveBeenCalledWith("crate");
+
+    handler.update(0.016, touching);
+    expect(runAction).toHaveBeenCalledOnce();
+
+    handler.update(0.016, () => false);
+    handler.update(0.016, touching);
+    expect(runAction).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores touch rules without a contact query or a matching hotspot", () => {
+    const runAction = vi.fn();
+    const handler = createInteractionHandler(
+      [
+        {
+          when: { type: "visitor-touch", targetHotspotId: "missing" },
+          do: { type: "print-hi" },
+        },
+      ],
+      hotspots,
+      recorder(runAction),
+    );
+
+    handler.update(0.016);
+    handler.update(0.016, () => true);
+
+    expect(runAction).not.toHaveBeenCalled();
+  });
+
+  it("matches touch hotspot IDs case-insensitively", () => {
+    const runAction = vi.fn();
+    const touching = vi.fn((objectId: string) => objectId === "crate");
+    const handler = createInteractionHandler(
+      [
+        {
+          when: { type: "visitor-touch", targetHotspotId: "CRATE-HOTSPOT" },
+          do: { type: "print-hi" },
+        },
+      ],
+      hotspots,
+      recorder(runAction),
+    );
+
+    handler.update(0.016, touching);
+
+    expect(touching).toHaveBeenCalledWith("crate");
+    expect(runAction).toHaveBeenCalledOnce();
+  });
+
+  it("stops touch rules when an elapsed rule has already navigated", () => {
+    const run = vi.fn(() => true);
+    const handler = createInteractionHandler(
+      [{ when: { type: "time-elapsed", seconds: 1 }, do: { type: "print-hi" } }, touchInteraction],
+      hotspots,
+      { run, stop: vi.fn() },
+    );
+
+    handler.update(1, () => true);
+
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("resets touch contact state", () => {
+    const runAction = vi.fn();
+    const touching = () => true;
+    const handler = createInteractionHandler([touchInteraction], hotspots, recorder(runAction));
+
+    handler.update(0.016, touching);
+    handler.reset();
+    handler.update(0.016, touching);
+
+    expect(runAction).toHaveBeenCalledTimes(2);
+  });
+
   it("stops its own playback when the preview resets", () => {
     const actions = recorder();
     const handler = createInteractionHandler([sceneStartInteraction], hotspots, actions);
@@ -139,10 +240,13 @@ describe("interaction handler", () => {
     const runAction = vi.fn();
     const handler = createInteractionHandler([elapsedInteraction], hotspots, recorder(runAction));
 
+    handler.update(DEFAULT_ELAPSED_SECONDS - 0.5);
     handler.update(0);
     handler.update(-5);
     handler.update(Number.NaN);
 
     expect(runAction).not.toHaveBeenCalled();
+    handler.update(0.5);
+    expect(runAction).toHaveBeenCalledExactlyOnceWith(elapsedInteraction.do);
   });
 });

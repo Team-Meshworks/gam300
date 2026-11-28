@@ -9,7 +9,6 @@ public sealed class AssetCandidateConfiguration : IEntityTypeConfiguration<Asset
 {
     public void Configure(EntityTypeBuilder<AssetCandidate> entity)
     {
-
         // Enforce lifecycle invariants in PostgreSQL as well as the request handlers
         entity.ToTable("asset_candidates", table =>
         {
@@ -17,6 +16,7 @@ public sealed class AssetCandidateConfiguration : IEntityTypeConfiguration<Asset
             table.HasCheckConstraint("CK_asset_candidate_size", "octet_length(bytes) BETWEEN 1 AND 20971520");
             table.HasCheckConstraint("CK_asset_candidate_status", "status IN ('pending', 'approved', 'invalid')");
             table.HasCheckConstraint("CK_asset_candidate_retirement", "(NOT deleted OR hidden) AND (NOT removed_from_projects OR deleted)");
+            table.HasCheckConstraint("CK_asset_candidate_tags", $"cardinality(tags) <= {AssetTags.MaxPerAsset}");
             table.HasCheckConstraint("CK_asset_candidate_approval", "status <> 'approved' OR (reviewed_by IS NOT NULL AND source IS NOT NULL AND license IS NOT NULL AND review_notes IS NOT NULL)");
         });
         entity.HasKey(asset => asset.Id);
@@ -26,6 +26,12 @@ public sealed class AssetCandidateConfiguration : IEntityTypeConfiguration<Asset
         entity.Property(asset => asset.Name).HasColumnName("name").HasMaxLength(120);
         entity.Property(asset => asset.Kind).HasColumnName("kind").HasMaxLength(16);
         entity.Property(asset => asset.Category).HasColumnName("category").HasMaxLength(40);
+        entity.Property(asset => asset.CatalogueName).HasColumnName("catalogue_name").HasMaxLength(120);
+        entity.Property(asset => asset.CatalogueCategory).HasColumnName("catalogue_category").HasMaxLength(40);
+        entity.Property(asset => asset.CatalogueSource).HasColumnName("catalogue_source").HasMaxLength(2000);
+        entity.Property(asset => asset.CatalogueLicense).HasColumnName("catalogue_license").HasMaxLength(2000);
+        entity.Property(asset => asset.CatalogueReviewNotes).HasColumnName("catalogue_review_notes").HasMaxLength(2000);
+        entity.Property(asset => asset.Tags).HasColumnName("tags").HasDefaultValueSql("'{}'::text[]");
         entity.Property(asset => asset.Sha256).HasColumnName("sha256").HasMaxLength(64);
         entity.Property(asset => asset.Bytes).HasColumnName("bytes");
 
@@ -46,7 +52,6 @@ public sealed class AssetCandidateConfiguration : IEntityTypeConfiguration<Asset
 
         // Match administrative library queries without indexing the retained binary payload
         entity.HasIndex(asset => new { asset.Kind, asset.Deleted, asset.Hidden });
-
         // Restrict account deletion while an immutable version still needs its audit identity
         entity.HasOne<Spatia.Server.Accounts.ApplicationUser>().WithMany().HasForeignKey(asset => asset.SubmittedBy).OnDelete(DeleteBehavior.Restrict);
         entity.HasOne<Spatia.Server.Accounts.ApplicationUser>().WithMany().HasForeignKey(asset => asset.ReviewedBy).OnDelete(DeleteBehavior.Restrict);

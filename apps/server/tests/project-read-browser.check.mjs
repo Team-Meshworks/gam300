@@ -1,6 +1,7 @@
 import { launchBrowser } from "../../web/tests/browser-security.mjs";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { buildBrowserEditor } from "./build-browser-editor.mjs";
 
 const target = new URL(process.argv[2]);
 assert.equal(target.protocol, "https:");
@@ -31,7 +32,7 @@ const bundle = await build({
           return `
       export { readServerProject } from "${webRoot}editor/persistence/server-project-read.ts";
       export { writeServerDraft } from "${webRoot}editor/persistence/server-draft-write.ts";
-      export { loadRecoverySession } from "${webRoot}editor/persistence/local-drafts.ts";
+      export { loadRecoverySession } from "${webRoot}editor/persistence/recovery-session.ts";
       export { connectServerProjectSession } from "${webRoot}editor/persistence/server-project-session.ts";
       export { createDocumentStore } from "${webRoot}editor/document-store.ts";
     `;
@@ -346,7 +347,10 @@ try {
   process.stdout.write("browser offline backup and durable historical retry passed\n");
   process.stdout.write("browser project list/open/session switch passed\n");
   const { checkServerEditor } = await import("./server-editor-browser.check.mjs");
-  await checkServerEditor(browser, origin, accounts, build, webRoot, editorDirectory);
+  const model = process.argv[6]
+    ? JSON.parse(process.argv[6])
+    : await buildBrowserEditor(editorDirectory);
+  await checkServerEditor(browser, origin, accounts, model);
 } finally {
   await browser.close();
 }

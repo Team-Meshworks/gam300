@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { launchBrowser } from "./browser-security.mjs";
+import { exhaustStorage } from "./local-storage-quota.mjs";
+import { creationRecoveryFixture } from "./creation-recovery-fixture.mjs";
 
 const origin = process.argv[2] ?? "http://127.0.0.1:5182";
 const browser = await launchBrowser({ target: origin });
@@ -21,17 +23,30 @@ try {
     ["Educator", 200],
     ["Educator", 503],
     ["Educator", 200, true],
+    ["Educator", 200, "changed"],
+    ["Educator", 200, "malformed"],
     ["Creator", 200],
     ["Creator", 503],
   ]) {
-    const page = await browser.newPage();
+    const context = await browser.newContext();
+    const page = await context.newPage();
     page.setDefaultTimeout(7000);
     const writes = [];
+    const recovery = creationRecoveryFixture();
     const assignments = [];
     let assetReads = 0;
-    await page.route("**/api/v1/**", async (route) => {
+    let delayedSource;
+    let releaseSource;
+    const sourceStarted = new Promise((resolve) => {
+      delayedSource = resolve;
+    });
+    const sourceReleased = new Promise((resolve) => {
+      releaseSource = resolve;
+    });
+    await page.context().route("**/api/v1/**", async (route) => {
       const request = route.request();
       const path = new URL(request.url()).pathname;
+      if (await recovery.handle(route, userId)) return;
       if (path === "/api/v1/auth/session") return route.fulfill({ json: { ...session, role } });
       if (path === "/api/v1/auth/csrf")
         return route.fulfill({ json: { requestToken: "test-token" } });
@@ -56,7 +71,13 @@ try {
             items: assignments.map((body) => ({
               ...body,
               assignmentId: body.requestId,
-              projects: [{ studentId, projectId: studentProjectId, studentName: "Alice" }],
+              projects: [
+                {
+                  studentId,
+                  projectId: studentProjectId,
+                  studentName: "Alice",
+                },
+              ],
             })),
             nextCursor: null,
           },
@@ -94,7 +115,11 @@ try {
                     revision: 3,
                     updatedAt: "2026-11-05T00:00:00Z",
                     archived: false,
-                    permissions: { canEdit: true, canManage: true, canPublish: true },
+                    permissions: {
+                      canEdit: true,
+                      canManage: true,
+                      canPublish: true,
+                    },
                   },
                 ]
               : [],
@@ -103,27 +128,52 @@ try {
         });
       if (path === "/api/v1/projects" && request.method() === "POST") {
         writes.push(request.postDataJSON());
+        if (missingSource === "changed" && writes.length === 1) {
+          delayedSource();
+          await sourceReleased;
+        }
         return route.fulfill({
           status: 201,
-          json: { projectId, revision: 0, updatedAt: "2026-11-05T00:00:00Z", archived: false },
+          json: recovery.commit(request, {
+            projectId,
+            revision: 0,
+            updatedAt: "2026-11-05T00:00:00Z",
+            archived: false,
+          }),
         });
       }
       return route.fulfill({ status: 404 });
     });
     await page.route(`**/?projectId=${projectId}`, (route) => route.fulfill({ body: "editor" }));
-    const assetsLoaded =
-      role === "Creator" &&
-      page.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/assets");
     await page.goto(origin + "/home");
-    if (role === "Creator")
-      await page.getByText("Manage projects and archives", { exact: true }).click();
-    if (assetsLoaded)
-      await assetsLoaded.catch(async (error) => {
-        throw new Error(`Assets request did not occur: ${await page.locator("body").innerText()}`, {
-          cause: error,
-        });
-      });
+    if (role === "Creator") {
+      // Creators browse assigned projects without fetching the creation catalogue.
+      await page.getByRole("heading", { name: "Projects", exact: true }).waitFor();
+      await page.getByText("No projects assigned yet.", { exact: true }).waitFor();
+      assert.equal(await page.getByRole("button", { name: "New project", exact: true }).count(), 0);
+      assert.equal(assetReads, 0);
+      assert.deepEqual(writes, []);
+      await page.goto(origin + "/new-project");
+      await page.waitForURL(origin + "/home");
+      await page.getByRole("heading", { name: "Projects", exact: true }).waitFor();
+      assert.equal(await page.getByRole("button", { name: "New project", exact: true }).count(), 0);
+      assert.deepEqual(writes, [], "A direct route must not bypass creator creation restrictions");
+      await page.close();
+      continue;
+    }
     if (role === "Educator") {
+      if (missingSource === "malformed") {
+        const key = `spatia.assignment.source:${userId}`;
+        await page.evaluate((key) => localStorage.setItem(key, "{partial"), key);
+        await page.goto(origin + "/new-project");
+        await page.getByRole("button", { name: "Check status", exact: true }).click();
+        await page.getByRole("button", { name: "I checked my projects" }).click();
+        await page.waitForURL(origin + "/home");
+        assert.equal(await page.evaluate((key) => localStorage.getItem(key), key), null);
+        assert.deepEqual(writes, []);
+        await context.close();
+        continue;
+      }
       if (missingSource) {
         await page.evaluate(
           ({ userId, projectId }) =>
@@ -141,16 +191,79 @@ try {
           { userId, projectId },
         );
       }
-      await page.getByRole("link", { name: "New Project", exact: true }).click();
+      await page.getByRole("link", { name: /^\+?\s*New Project$/ }).click();
+      await page.getByRole("heading", { name: "New Project", exact: true }).waitFor();
+      assert.equal(
+        await page.getByRole("combobox", { name: /^Class/ }).innerText(),
+        "Select a class",
+      );
+      await page.getByLabel("Project title").fill("Discard this draft");
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      const departure = page.getByRole("dialog", { name: "Leave this page?" });
+      await departure.waitFor();
+      assert.equal(await departure.getByRole("button").count(), 2);
+      await departure.getByRole("button", { name: "Keep editing", exact: true }).click();
+      assert.equal(await page.getByLabel("Project title").inputValue(), "Discard this draft");
+      assert.equal(
+        await page.evaluate(() => {
+          const event = new Event("beforeunload", { cancelable: true });
+          window.dispatchEvent(event);
+          return event.defaultPrevented;
+        }),
+        true,
+        "Keeping edits must retain native unload protection",
+      );
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      let nativePrompts = 0;
+      const dismissNative = async (dialog) => {
+        nativePrompts++;
+        await dialog.dismiss();
+      };
+      page.on("dialog", dismissNative);
+      await departure.getByRole("button", { name: "Discard and leave", exact: true }).click();
+      await page.waitForURL(`${origin}/home`).catch((error) => {
+        throw new Error(JSON.stringify({ nativePrompts, url: page.url() }), {
+          cause: error,
+        });
+      });
+      page.off("dialog", dismissNative);
+      assert.equal(nativePrompts, 0, "Confirmed discard must not ask again through beforeunload");
+      await page.getByRole("link", { name: /^\+?\s*New Project$/ }).click();
       await page.getByRole("heading", { name: "New Project", exact: true }).waitFor();
       await page.getByLabel("Project title").fill("Blank project");
       await page.getByLabel("Project description").fill("Description");
       await page.getByLabel("Project instructions").fill("Instructions");
-      await page.getByLabel(/^Due date/).fill("2027-12-01T15:30");
-      await page.getByLabel(/^Class/).selectOption(classId);
+      await page.getByLabel(/^Due date/).fill("2027-12-01");
+      await page.getByRole("combobox", { name: /^Class/ }).click();
+      await page.getByRole("option", { name: "Class", exact: true }).click();
       await page.getByRole("checkbox", { name: /Alice/ }).check();
+      if (!missingSource && assetsStatus === 200) {
+        const restoreStorage = await exhaustStorage(page);
+        await page.getByRole("button", { name: "Create project" }).click();
+        await page
+          .getByRole("alert")
+          .filter({
+            hasText: /browser could not save recovery|could not be confirmed/i,
+          })
+          .first()
+          .waitFor();
+        assert.equal(writes.length, 0, "A source marker must exist before the project POST");
+        assert.equal(assignments.length, 0);
+        assert.equal(
+          await page.getByRole("button", { name: "I checked my projects" }).count(),
+          0,
+          "A failed preflight must leave the educator on the editable assignment form",
+        );
+        assert.equal(await page.getByLabel("Project title").inputValue(), "Blank project");
+        assert.equal(await page.getByLabel("Project description").inputValue(), "Description");
+        assert.equal(await page.getByLabel("Project instructions").inputValue(), "Instructions");
+        assert.equal(await page.getByLabel(/^Due date/).inputValue(), "2027-12-01");
+        assert.equal(await page.getByRole("checkbox", { name: /Alice/ }).isChecked(), true);
+        await restoreStorage();
+      }
       await page.getByRole("button", { name: "Create project" }).click();
       if (missingSource) {
+        await page.getByRole("button", { name: "Check status", exact: true }).click();
         await page.getByText(/project is no longer available or cannot be managed/i).waitFor();
         assert.equal(writes.length, 0);
         assert.equal(assignments.length, 0);
@@ -160,7 +273,67 @@ try {
             userId,
           ),
         );
-        await page.getByRole("button", { name: "Start a new project" }).click();
+        if (missingSource === "changed") {
+          const other = await page.context().newPage();
+          await other.goto(origin + "/new-project");
+          await other.getByLabel("Project title").fill("Another project");
+          await other.getByLabel("Project description").fill("Another description");
+          await other.getByLabel("Project instructions").fill("Other instructions");
+          await other.getByLabel(/^Due date/).fill("2027-12-01");
+          await other.getByRole("combobox", { name: /^Class/ }).click();
+          await other.getByRole("option", { name: "Class", exact: true }).click();
+          await other.getByRole("checkbox", { name: /Alice/ }).check();
+          const otherCreate = other.getByRole("button", {
+            name: "Create project",
+          });
+          await otherCreate.click();
+          await other.getByRole("button", { name: "Check status", exact: true }).click();
+          const startReplacement = other.getByRole("button", {
+            name: "Start a new project",
+          });
+          await startReplacement.click();
+          await startReplacement.waitFor({ state: "detached" });
+          await otherCreate.click();
+          await sourceStarted;
+          const key = `spatia.assignment.source:${userId}`;
+          const replacement = await other.evaluate((key) => localStorage.getItem(key), key);
+          assert.ok(replacement);
+          const checkStatus = page.getByRole("button", {
+            name: "Check status",
+            exact: true,
+          });
+          if (await checkStatus.isVisible()) await checkStatus.click();
+          await page.getByRole("button", { name: "Start a new project" }).click();
+          const retained = await page.evaluate((key) => localStorage.getItem(key), key);
+          releaseSource();
+          assert.equal(retained, replacement, "A stale tab must not clear another source creation");
+          await other.getByText(/assignment was not created/i).waitFor();
+          await page.getByText(/saved source changed in another tab/i).waitFor();
+          const receipt = await other.evaluate((key) => JSON.parse(localStorage.getItem(key)), key);
+          assert.equal(receipt.receipt.projectId, projectId);
+          await other.close();
+          await page.close();
+          continue;
+        }
+        const discardSource = page.getByRole("button", {
+          name: "Start a new project",
+        });
+        const key = `spatia.assignment.source:${userId}`;
+        await page.evaluate(async (key) => {
+          const acquired = Promise.withResolvers();
+          const release = Promise.withResolvers();
+          window.releaseSourceLock = release.resolve;
+          void navigator.locks.request(key, async () => {
+            acquired.resolve();
+            await release.promise;
+          });
+          await acquired.promise;
+        }, key);
+        await discardSource.click();
+        assert.equal(await discardSource.isDisabled(), true);
+        assert.notEqual(await page.evaluate((key) => localStorage.getItem(key), key), null);
+        await page.evaluate(() => window.releaseSourceLock());
+        await discardSource.waitFor({ state: "detached" });
         assert.equal(await page.getByLabel("Project title").inputValue(), "Blank project");
         assert.equal(
           await page.evaluate(
@@ -174,11 +347,21 @@ try {
       }
       await page.getByText(/assignment was not created/i).waitFor();
       await page.getByRole("button", { name: "Create project" }).click();
-      await page.getByRole("heading", { name: "Project details", exact: true }).waitFor();
-      await page.getByRole("heading", { name: "Blank project", exact: true }).waitFor();
-      await page.getByText("Alice", { exact: true }).waitFor();
-      await page.getByRole("button", { name: "View Progress" }).waitFor();
-      assert.deepEqual(writes, [{ title: "Blank project" }]);
+      await page.waitForURL(`${origin}/home`);
+      await page.getByRole("heading", { name: "All Projects", exact: true }).waitFor();
+      await page.getByRole("heading", { name: "Blank project", exact: true }).first().waitFor();
+      assert.equal(await page.getByRole("button", { name: /Open project for/ }).count(), 0);
+      assert.match(writes[0].operationId, /^[0-9a-f-]{36}$/);
+      assert.deepEqual(writes, [
+        {
+          title: "Blank project",
+          operationId: writes[0].operationId,
+          creationGuard: {
+            purpose: "assignment-source",
+            previousOperationId: null,
+          },
+        },
+      ]);
       assert.equal(assignments.length, 2);
       assert.equal(assignments[1].sourceProjectId, projectId);
       assert.equal(assignments[0].sourceRevision, 0);
@@ -188,41 +371,10 @@ try {
       await page.close();
       continue;
     }
-    const create = page.getByRole("button", { name: "New project", exact: true });
-    await create.waitFor();
-    await page
-      .waitForFunction(
-        () =>
-          [...document.querySelectorAll("button")].some(
-            (button) => button.textContent.trim() === "New project" && !button.disabled,
-          ),
-        null,
-        { timeout: 3000 },
-      )
-      .catch(() =>
-        assert.fail(
-          `New project should be enabled for ${role} with catalogue status ${assetsStatus}`,
-        ),
-      );
-    await create.click();
-    const dialog = page.getByRole("dialog", { name: "New project" });
-    assert.equal(
-      await dialog
-        .getByText(
-          "Empty projects can be edited and assigned, but publishing is not yet available.",
-          { exact: true },
-        )
-        .count(),
-      1,
-      "Empty projects explain the current publishing limitation",
-    );
-    await dialog.getByLabel("Project title").fill("Blank project");
-    await dialog.getByRole("button", { name: "Create project" }).click();
-    await page.waitForURL(`**/?projectId=${projectId}`);
-    assert.deepEqual(writes, [{ title: "Blank project" }]);
-    await page.close();
   }
-  console.log("Educators and creators can create a blank project when spaces are empty");
+  console.log(
+    "Educators can create blank assignments; creators retain the assigned-project entry boundary",
+  );
 } finally {
   await browser.close();
 }

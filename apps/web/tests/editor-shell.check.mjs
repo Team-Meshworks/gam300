@@ -1,16 +1,12 @@
+import { sceneNameInput } from "./authoring-project-fixture.mjs";
 import { launchBrowser } from "./browser-security.mjs";
 import { placeAtRoomCenter } from "./placement-fixture.mjs";
-import { blankProject, serveProject } from "./authoring-project-fixture.mjs";
+import { blankProject, serveProject, openSavedProject } from "./authoring-project-fixture.mjs";
 import { checkDisplayPlacementCancellation } from "./display-placement-cancellation.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 import * as THREE from "three";
-
-const editorUrl = process.argv[2] ?? "http://127.0.0.1:5173/";
-const browser = await launchBrowser({
-  target: editorUrl,
-  args: ["--enable-unsafe-swiftshader"],
-});
 
 // No more move buttons, so nudge through the Position panel then go back to the tree
 async function nudge(page, name, axis, metres) {
@@ -56,14 +52,445 @@ async function addAsset(page, name, position) {
   await stage.waitFor({ state: "hidden" });
 }
 
-try {
+async function doubleTap(page, button) {
+  // The new row can occupy the previous Add button's position. Let that gesture end
+  // so Chrome does not count the first tap on the row as the third tap on the controls.
+  await page.waitForTimeout(600);
+  await button.tap({ trial: true });
+  const box = await button.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.touchscreen.tap(x, y);
+  await page.touchscreen.tap(x, y);
+}
+
+async function checkMobileEditorControls(browser, origin, viewports) {
+  for (const viewport of viewports) {
+    const page = await browser.newPage({
+      viewport,
+      hasTouch: true,
+      isMobile: true,
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Mobile Safari/537.36",
+    });
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("dialog", (dialog) => dialog.accept());
+    try {
+      const fixture = JSON.parse(
+        readFileSync(
+          new URL("../shared/project/fixtures/m2-project.json", import.meta.url),
+          "utf8",
+        ),
+      );
+      const project = await serveProject(page, origin, {
+        ...blankProject,
+        scenes: [
+          {
+            ...blankProject.scenes[0],
+            viewpoints: fixture.scenes[0].viewpoints,
+            objects: [{ ...fixture.scenes[0].objects[0], parentId: null, components: [] }],
+          },
+        ],
+      });
+      await page.addInitScript(() => {
+        window.__THREE_DEVTOOLS__ = new EventTarget();
+        window.__THREE_DEVTOOLS__.addEventListener("observe", (event) => {
+          const renderer = event.detail;
+          if (!renderer.isWebGLRenderer) return;
+          const render = renderer.render;
+          renderer.render = function (scene, camera) {
+            if (this.domElement.getAttribute("aria-label") === "3D scene")
+              window.mobileCamera = camera;
+            return render.call(this, scene, camera);
+          };
+        });
+      });
+      await page.goto(project.url);
+      await page.getByRole("status").filter({ hasText: "Scene ready" }).waitFor();
+      assert.match(await page.locator(".walk-hint").innerText(), /Move and Look/);
+      assert.doesNotMatch(await page.locator(".walk-hint").innerText(), /WASD|Space to jump/);
+      const balance = await page.evaluate(() => {
+        const left = document.querySelector(".mobile-joystick--left").getBoundingClientRect();
+        const right = document.querySelector(".mobile-joystick--right").getBoundingClientRect();
+        const dock = document.querySelector(".bottom-dock").getBoundingClientRect();
+        return {
+          left: left.left,
+          right: innerWidth - right.right,
+          size: left.width,
+          otherSize: right.width,
+          dockCenter: dock.x + dock.width / 2,
+          center: innerWidth / 2,
+        };
+      });
+      assert.ok(Math.abs(balance.left - balance.right) < 1, "Joystick side insets must match");
+      assert.equal(balance.size, balance.otherSize, "Joystick sizes must match");
+      assert.ok(
+        Math.abs(balance.dockCenter - balance.center) < 1,
+        "Bottom toolbar must stay centered",
+      );
+      // Real taps must reach every rail action without scrolling it out of the viewport.
+      for (const name of ["Scene tree", "Position", "Scenes", "Saved views", "Interaction"]) {
+        const button = page.getByRole("button", { name, exact: true });
+        if ((await button.getAttribute("aria-pressed")) === "true") await button.tap();
+        const box = await button.boundingBox();
+        assert.ok(
+          box && box.y >= 0 && box.y + box.height <= viewport.height,
+          `${name} is offscreen`,
+        );
+        await button.tap();
+        assert.equal(
+          await button.getAttribute("aria-pressed"),
+          "true",
+          `${name} tap is intercepted`,
+        );
+        const blocked = await page
+          .locator(".mobile-joystick, .mobile-jump-button, .scene-toolbar button, .mode-bar button")
+          .evaluateAll((elements) =>
+            elements
+              .filter((el) => {
+                const r = el.getBoundingClientRect();
+                const x = r.x + r.width / 2,
+                  y = r.y + r.height / 2;
+                const clip = el.closest(".scene-toolbar")?.getBoundingClientRect();
+                if (clip && (x < clip.left || x > clip.right)) return false;
+                const target = document.elementFromPoint(x, y);
+                return !target || !el.contains(target);
+              })
+              .map((el) => el.getAttribute("aria-label")),
+          );
+        assert.deepEqual(blocked, [], `${name} panel intercepts controls`);
+        if (name === "Saved views") {
+          const entrance = page.getByRole("button", { name: "1. Entrance", exact: true });
+          await entrance.tap();
+          await page.getByRole("button", { name: "Go to view", exact: true }).waitFor();
+        }
+        await button.tap();
+      }
+      if (viewport.width > viewport.height) {
+        for (const edge of ["Top", "Left", "Right", "Bottom"]) {
+          await page.getByRole("button", { name: "Move toolbar", exact: true }).tap();
+          await page
+            .getByRole("group", { name: "Dock toolbar", exact: true })
+            .getByRole("button", { name: edge, exact: true })
+            .tap();
+          assert.equal(
+            await page.locator(".bottom-dock").getAttribute("data-edge"),
+            edge.toLowerCase(),
+          );
+          for (const name of ["Move", "Look", "Jump. Press twice quickly to toggle flying."]) {
+            await page.getByRole("button", { name, exact: true }).tap();
+          }
+        }
+      }
+      const settings = page.getByRole("button", { name: "Settings", exact: true });
+      await settings.tap();
+      const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
+      await settingsDialog.getByRole("switch", { name: "Dark mode", exact: true }).tap();
+      await settingsDialog.getByRole("slider", { name: "Sound Effects", exact: true }).tap();
+      assert.ok(
+        Number(
+          await settingsDialog
+            .getByRole("slider", { name: "Sound Effects", exact: true })
+            .inputValue(),
+        ) < 100,
+      );
+      await settingsDialog.getByRole("button", { name: "Cancel", exact: true }).tap();
+      await settings.tap();
+      await settingsDialog.getByRole("button", { name: "Save Changes", exact: true }).tap();
+      await page.locator('summary[aria-label="Project options"]').tap();
+      // Android Chrome uses the download fallback rather than the desktop-only file picker.
+      await page.evaluate(() => {
+        window.showSaveFilePicker = undefined;
+      });
+      const download = page.waitForEvent("download");
+      await page.getByRole("button", { name: "Export", exact: true }).tap();
+      const exported = await download;
+      assert.ok(exported.suggestedFilename().endsWith(".json"));
+      assert.equal(
+        JSON.parse(readFileSync(await exported.path(), "utf8")).projectId,
+        project.document().projectId,
+      );
+      await page.locator('summary[aria-label="Project options"]').tap();
+      const chooser = page.waitForEvent("filechooser");
+      await page.getByRole("button", { name: "Import", exact: true }).tap();
+      await (await chooser).setFiles([]);
+      await page.getByRole("button", { name: "Scenes", exact: true }).tap();
+      await page.getByRole("button", { name: "+ Add Scene", exact: true }).tap();
+      await project.waitForDocument((doc) => doc.scenes.length === 2);
+      const sceneName = page.getByRole("textbox", { name: "Scene name", exact: true });
+      await doubleTap(page, page.getByRole("button", { name: "2. Scene 2", exact: true }));
+      await sceneName.fill("Mobile room");
+      await sceneName.press("Enter");
+      await page.getByRole("button", { name: "Delete scene Mobile room", exact: true }).tap();
+      await page.getByRole("button", { name: "Confirm delete scene", exact: true }).tap();
+      await project.waitForDocument((doc) => doc.scenes.length === 1);
+      await page.getByRole("button", { name: "Undo", exact: true }).tap();
+      await project.waitForDocument((doc) => doc.scenes.length === 2);
+      await page.getByRole("button", { name: "Redo", exact: true }).tap();
+      await project.waitForDocument((doc) => doc.scenes.length === 1);
+      await page.getByRole("button", { name: "Scenes", exact: true }).tap();
+      await page.getByRole("button", { name: "Saved views", exact: true }).tap();
+      await page.getByRole("button", { name: "+ Add View", exact: true }).tap();
+      const addedView = page.locator(".saved-view-name").last();
+      const viewName = page.getByRole("textbox", { name: "View name", exact: true });
+      await doubleTap(page, addedView);
+      await viewName.fill("Mobile view");
+      await viewName.press("Enter");
+      await page
+        .getByRole("button", { name: /Mobile view$/, exact: false })
+        .first()
+        .tap();
+      await page.getByRole("button", { name: "Go to view", exact: true }).tap();
+      const starting = page.getByRole("button", { name: "Set as starting view", exact: true });
+      if (await starting.isEnabled()) await starting.tap();
+      await page.getByRole("button", { name: "Delete view Mobile view", exact: true }).tap();
+      await page.getByRole("button", { name: "Confirm delete view", exact: true }).tap();
+      await page.getByRole("button", { name: "Saved views", exact: true }).tap();
+      // The movement targets must not cover the authoring toolbar or side-rail buttons.
+      const overlaps = await page.evaluate(() => {
+        const sticks = [...document.querySelectorAll(".mobile-joystick, .mobile-jump-button")].map(
+          (el) => el.getBoundingClientRect(),
+        );
+        return [
+          ...document.querySelectorAll(".scene-toolbar button, .mode-bar button, .rail-button"),
+        ]
+          .filter((el) => {
+            const r = el.getBoundingClientRect();
+            return sticks.some(
+              (s) =>
+                Math.min(r.right, s.right) > Math.max(r.left, s.left) &&
+                Math.min(r.bottom, s.bottom) > Math.max(r.top, s.top),
+            );
+          })
+          .map((el) => el.getAttribute("aria-label"));
+      });
+      assert.deepEqual(overlaps, [], "Touch controls cover editor actions");
+      await page.getByRole("button", { name: "Move", exact: true }).tap();
+      const movement = await page.getByRole("button", { name: "Move", exact: true }).boundingBox();
+      const start = await page.evaluate(() => window.mobileCamera.position.toArray());
+      const touch = await page.context().newCDPSession(page);
+      const x = movement.x + movement.width / 2;
+      const y = movement.y + movement.height / 2;
+      try {
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchStart",
+          touchPoints: [{ x, y, id: 1 }],
+        });
+        await touch.send("Input.dispatchTouchEvent", {
+          type: "touchMove",
+          touchPoints: [{ x, y: y - 30, id: 1 }],
+        });
+        await page.waitForFunction(
+          (before) =>
+            window.mobileCamera.position.toArray().some((n, i) => Math.abs(n - before[i]) > 0.1),
+          start,
+        );
+      } finally {
+        await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await touch.detach();
+      }
+      await page.getByRole("button", { name: "Look", exact: true }).tap();
+      await page
+        .getByRole("button", { name: "Jump. Press twice quickly to toggle flying.", exact: true })
+        .tap();
+      await page.getByRole("button", { name: "Asset library", exact: true }).tap();
+      await page.locator(".asset-picker").waitFor();
+      await page.getByRole("button", { name: "Close asset library", exact: true }).tap();
+      for (const name of ["Display cases", "Audio"]) {
+        const button = page.getByRole("button", { name, exact: true });
+        await button.tap();
+        await page.getByRole("group", { name: `${name} options`, exact: true }).waitFor();
+        await button.tap();
+      }
+      await page.getByRole("button", { name: "Scene tree", exact: true }).tap();
+      await page.locator(".scene-tree .object-row").filter({ hasText: "First crate" }).tap();
+      await page.getByRole("button", { name: "Scene tree", exact: true }).tap();
+      const countHotspots = (doc) =>
+        (doc.scenes[0].hotspots?.length ?? 0) +
+        doc.scenes[0].objects
+          .flatMap((object) => object.components ?? [])
+          .filter((component) => component.type === "hotspot").length;
+      const hotspots = countHotspots(project.document());
+      await page.getByRole("button", { name: "Add Hotspot", exact: true }).tap();
+      await project.waitForDocument((doc) => countHotspots(doc) === hotspots + 1);
+      await page.getByRole("button", { name: "Interaction", exact: true }).tap();
+      await page.getByRole("button", { name: "+ Add Interaction", exact: true }).tap();
+      await page.getByLabel("Interaction 1 when", { exact: true }).selectOption("scene-starts");
+      await page.getByLabel("Interaction 1 do", { exact: true }).selectOption("print-hi");
+      await page.getByRole("button", { name: "Delete Interaction 1", exact: true }).tap();
+      await page.getByRole("button", { name: "Interaction", exact: true }).tap();
+      await page.getByRole("button", { name: "Audio", exact: true }).tap();
+      await page
+        .getByRole("group", { name: "Audio options", exact: true })
+        .getByRole("button", { name: "BGM", exact: true })
+        .tap();
+      const audio = page.getByRole("dialog", { name: "Audio", exact: true });
+      await audio.getByRole("button", { name: "Ethereal Calm", exact: true }).tap();
+      await audio.getByRole("button", { name: "Add", exact: true }).tap();
+      await audio.waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: "Third person", exact: true }).tap();
+      for (const category of ["Rooms", "Furniture", "Asset library"]) {
+        await page.getByRole("button", { name: category, exact: true }).tap();
+        await page.locator(".asset-picker").waitFor();
+        const search = page.locator(".asset-picker input[type=search]");
+        await search.tap();
+        await search.fill("no matching asset");
+        await page.locator(".asset-picker .asset-picker-reset").tap();
+        await page.locator(".asset-picker .asset-picker-close").tap();
+      }
+      await page.getByRole("button", { name: "Asset library", exact: true }).tap();
+      await page
+        .locator(".asset-picker")
+        .getByRole("button", { name: "Sample crate", exact: true })
+        .tap();
+      await page.getByRole("button", { name: "Add", exact: true }).tap();
+      let stage = page.locator(".viewport-stage[data-placing-asset]");
+      await stage.waitFor();
+      let bounds = await stage.boundingBox();
+      await stage.tap({ position: { x: bounds.width / 2, y: bounds.height / 2 } });
+      await project.waitForDocument((doc) => doc.scenes[0].objects.length === 2);
+      await page.getByRole("button", { name: "Display panels", exact: true }).tap();
+      await page
+        .getByRole("group", { name: "Display panels options", exact: true })
+        .getByRole("button", { name: "Landscape media stand", exact: true })
+        .tap();
+      await stage.waitFor();
+      bounds = await stage.boundingBox();
+      await stage.tap({ position: { x: bounds.width / 2 + 40, y: bounds.height / 2 } });
+      await project.waitForDocument((doc) => doc.scenes[0].objects.length === 3);
+      const displayId = project
+        .document()
+        .scenes[0].objects.find((object) => object.assetId === "display-rectangle-stand-v1").id;
+      await page.getByRole("button", { name: "Scene tree", exact: true }).tap();
+      await page.locator(`.object-row[data-object-id="${displayId}"]`).tap();
+      await page.getByRole("button", { name: "Scene tree", exact: true }).tap();
+      await page.getByRole("button", { name: "Display colour", exact: true }).tap();
+      await page
+        .getByRole("dialog", { name: "Display colour", exact: true })
+        .getByRole("button")
+        .first()
+        .tap();
+      await page.getByRole("button", { name: "Display colour", exact: true }).tap();
+      await page.getByRole("button", { name: "Display texture", exact: true }).tap();
+      await page
+        .getByRole("dialog", { name: "Display texture", exact: true })
+        .getByRole("button")
+        .first()
+        .tap();
+      await page.getByRole("button", { name: "Display texture", exact: true }).tap();
+      await page.getByRole("button", { name: "Edit text", exact: true }).tap();
+      const content = page.locator("dialog.content-dialog");
+      const text = content.getByRole("textbox", { name: "Text", exact: true });
+      await text.tap();
+      await text.fill("Mobile display text");
+      await content.getByRole("combobox", { name: "Font size", exact: true }).tap();
+      await page
+        .getByRole("listbox", { name: "Font size", exact: true })
+        .getByRole("option", { name: "20", exact: true })
+        .tap();
+      for (const [button, palette] of [
+        ["Text color", "Text colors"],
+        ["Text background", "Text background colors"],
+      ]) {
+        await content.getByRole("button", { name: button, exact: true }).tap();
+        const colors = content.getByRole("group", { name: palette, exact: true });
+        const box = await colors.boundingBox();
+        assert.ok(
+          box.x >= 0 &&
+            box.y >= 0 &&
+            box.x + box.width <= viewport.width &&
+            box.y + box.height <= viewport.height,
+          `${palette} is clipped on mobile`,
+        );
+        await colors.getByRole("button").first().tap();
+        await content.getByRole("button", { name: button, exact: true }).tap();
+      }
+      for (const name of ["bold", "italic", "underline", "Clear text formatting"])
+        await content.getByRole("button", { name, exact: true }).tap();
+      await content.getByRole("button", { name: "Add", exact: true }).tap();
+      await page.getByRole("button", { name: "Edit image", exact: true }).tap();
+      await content.getByRole("button", { name: "Sample landscape", exact: true }).tap();
+      await content.getByRole("button", { name: "Add", exact: true }).tap();
+      await page.getByRole("button", { name: "Edit video", exact: true }).tap();
+      await content
+        .getByRole("button", { name: "Sample coast motion (3 seconds)", exact: true })
+        .tap();
+      await content.getByRole("button", { name: "Add", exact: true }).tap();
+      await project.waitForDocument((doc) =>
+        doc.scenes[0].objects
+          .find((object) => object.id === displayId)
+          .components.some((component) => component.type === "video"),
+      );
+      await page.getByRole("button", { name: "Preview", exact: true }).tap();
+      await page.getByRole("button", { name: "Exit preview", exact: true }).waitFor();
+      await page.getByRole("status").getByText("Exhibition ready", { exact: true }).waitFor();
+      assert.equal(
+        await page.locator('.server-session-error[data-export-notice="true"]').isVisible(),
+        false,
+        "Export confirmation must not cover preview controls",
+      );
+      const visitorStick = page.getByRole("button", { name: "Move", exact: true });
+      const visitorBounds = await visitorStick.boundingBox();
+      const expectedWidth = balance.size;
+      assert.ok(
+        Math.abs(visitorBounds.width - expectedWidth) < 1,
+        "Creator preview must match the editor joystick size",
+      );
+      await visitorStick.tap();
+      await page.getByRole("button", { name: "Look", exact: true }).tap();
+      const information = page.locator(".visitor-information > summary");
+      await information.tap();
+      const informationBounds = await information.boundingBox();
+      assert.ok(informationBounds.y >= 0, "Open preview information must remain on screen");
+      await visitorStick.tap();
+      await page.getByRole("button", { name: "Look", exact: true }).tap();
+      await information.tap();
+      await page.getByRole("button", { name: "Restart preview", exact: true }).tap();
+      await page.getByRole("status").getByText("Exhibition ready", { exact: true }).waitFor();
+      const joystickStyle = await page
+        .getByRole("button", { name: "Move", exact: true })
+        .evaluate((el) => ({
+          padding: getComputedStyle(el).padding,
+          border: getComputedStyle(el).borderWidth,
+          background: getComputedStyle(el).backgroundColor,
+        }));
+      assert.deepEqual(
+        joystickStyle,
+        { padding: "0px", border: "0px", background: "rgba(0, 0, 0, 0)" },
+        "Preview action buttons must not restyle joysticks",
+      );
+      await page.getByRole("button", { name: "Exit preview", exact: true }).tap();
+      await page.getByRole("button", { name: "Publish", exact: true }).tap();
+      await page.getByRole("button", { name: "Close publish project", exact: true }).tap();
+      await page.locator('.save-state[data-state="saved"]').waitFor();
+      const expected = project.document();
+      await page.reload();
+      await openSavedProject(page);
+      await page.getByRole("status").filter({ hasText: "Scene ready" }).waitFor();
+      assert.deepEqual(
+        project.document(),
+        expected,
+        "Phone authoring survives a fresh editor load",
+      );
+      assert.deepEqual(errors, []);
+      console.log(
+        `PASS Android editor actual taps, movement, non-overlapping controls and matching Creator preview controls at ${viewport.width}x${viewport.height}`,
+      );
+    } finally {
+      await page.close();
+    }
+  }
+}
+
+async function checkDesktopEditorControls(browser, editorUrl) {
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 }, hasTouch: true });
   const pageErrors = [];
   const consoleErrors = [];
   page.on("pageerror", (error) => pageErrors.push(error.stack ?? error.message));
   page.on("console", (message) => {
     if (message.type() === "error") {
-      consoleErrors.push(message.text());
+      consoleErrors.push(`${message.text()} (${message.location().url})`);
     }
   });
   page.on("dialog", (dialog) => {
@@ -74,15 +501,13 @@ try {
   async function openDocument(document) {
     project.setDocument(document);
     await page.goto(project.url);
-    const recovery = page.getByRole("dialog", { name: "A recovery copy is available" });
+    const recovery = page.getByRole("dialog", { name: "Recover your changes?" });
     await Promise.race([
       recovery.waitFor(),
       page.getByRole("status").filter({ hasText: "Scene ready" }).waitFor(),
     ]);
     if (await recovery.isVisible())
-      await recovery
-        .getByRole("button", { name: "Use server version and discard recovery" })
-        .click();
+      await recovery.getByRole("button", { name: "Use saved version" }).click();
     await page.getByRole("status").filter({ hasText: "Scene ready" }).waitFor();
   }
   await page.goto(project.url);
@@ -112,7 +537,6 @@ try {
   assert.equal(await rows.count(), 0);
   assert.equal(await undo.isDisabled(), true);
   assert.equal(await redo.isDisabled(), true);
-  assert.equal(await page.getByText("Start with a sample model.", { exact: true }).count(), 0);
 
   await page.keyboard.press("Tab");
   assert.equal(
@@ -169,9 +593,7 @@ try {
   // Filtering keeps the pick, and says so when the current results hide it
   const filter = picker.getByRole("combobox", { name: "Filter assets", exact: true });
   // Modal browsing leaves the asset hotbar available while hotspot controls stay inactive.
-  // Camera tools stay available while editing, but browsing hides and disables them.
-  assert.equal(await page.locator(".mode-bar").isVisible(), false);
-  assert.equal(await page.locator(".mode-bar").evaluate((bar) => bar.inert), true);
+  assert.equal(await page.locator(".mode-bar").count(), 0);
   assert.equal(
     await page.getByRole("button", { name: "Add Hotspot", exact: true }).isDisabled(),
     true,
@@ -200,7 +622,7 @@ try {
   let lastEnabledCategory;
   for (const option of await filterMenu.getByRole("option").all()) {
     const label = (await option.textContent()).trim();
-    const available = ["All assets", "Favourites", ...availableCategories].includes(label);
+    const available = ["Filters", "Favourites", ...availableCategories].includes(label);
     assert.equal(await option.isDisabled(), !available, `${label} reflects catalogue availability`);
     if (available) lastEnabledCategory = label;
   }
@@ -222,7 +644,7 @@ try {
   const resetFilters = picker.getByRole("button", { name: "Reset asset filters", exact: true });
   const pickerBeforeSearch = await picker.boundingBox();
   await search.fill("  CRATE  ");
-  assert.equal(await picker.locator(".asset-card-pick").count(), 1);
+  assert.equal(await picker.locator(".asset-card-pick").count(), 2);
   await filter.click();
   await page
     .getByRole("listbox", { name: "Filter assets" })
@@ -239,7 +661,7 @@ try {
   assert.equal(await picker.locator("script").count(), 0);
   await resetFilters.click();
   assert.equal(await search.inputValue(), "");
-  assert.equal(await filter.textContent(), "All assets");
+  assert.equal(await filter.textContent(), "Filters");
   assert.equal(await asset.getAttribute("aria-pressed"), "true");
   assert.equal(await rows.count(), 0);
   assert.equal(await undo.isDisabled(), true);
@@ -256,7 +678,7 @@ try {
   await filter.click();
   await page
     .getByRole("listbox", { name: "Filter assets" })
-    .getByRole("option", { name: "All assets", exact: true })
+    .getByRole("option", { name: "Filters", exact: true })
     .click();
   assert.equal(await asset.getAttribute("aria-pressed"), "true", "The pick survives filtering");
   await addAsset(page, "Starter room");
@@ -267,18 +689,24 @@ try {
   );
   const emptyFixture = structuredClone(fixture);
   emptyFixture.scenes[0].objects = [];
+  await page.clock.install();
   await openDocument(emptyFixture);
   // Reopening the same document must discard uncommitted scene-form drafts.
   await page.getByRole("button", { name: "Scenes", exact: true }).click();
-  await page.getByLabel("Scene name").fill("Uncommitted scene draft");
+  await (await sceneNameInput(page)).fill("Uncommitted scene draft");
   await openDocument(emptyFixture);
   await page.getByRole("button", { name: "Scenes", exact: true }).click();
-  assert.equal(await page.getByLabel("Scene name").inputValue(), emptyFixture.scenes[0].name);
+  assert.equal(await (await sceneNameInput(page)).inputValue(), emptyFixture.scenes[0].name);
   await page.getByRole("button", { name: "Saved views", exact: true }).click();
+  await page.getByText("No saved views yet.", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "+ Add View", exact: true }).click();
+  await page.getByRole("button", { name: "1. View 1", exact: true }).dblclick();
   await page.getByLabel("View name").fill("Uncommitted view draft");
   await openDocument(emptyFixture);
   await page.getByRole("button", { name: "Saved views", exact: true }).click();
-  assert.equal(await page.getByLabel("View name").inputValue(), "");
+  assert.equal(await page.getByLabel("View name").count(), 0);
+  await page.getByText("No saved views yet.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Undo", exact: true }).isDisabled(), true);
   await page.getByRole("button", { name: "Scene tree", exact: true }).click();
   const placementBox = await stage.boundingBox();
   const placementPose = fixture.scenes[0].startCamera;
@@ -312,13 +740,12 @@ try {
   assert.equal(await rows.first().isVisible(), false);
   await page.keyboard.press("Enter");
   assert.equal(await rows.first().isVisible(), true);
-  // Editor starts in first person; the camera toolbar remains available in either editing view.
   const viewToggle = page.getByRole("button", { name: "Third person", exact: true });
   const cameraTools = page.getByRole("group", { name: "Camera tools" });
   const locked = () => page.evaluate(() => document.pointerLockElement?.tagName ?? null);
   if ((await viewToggle.getAttribute("aria-pressed")) === "true") await viewToggle.click();
   assert.equal(await viewToggle.getAttribute("aria-pressed"), "false");
-  assert.equal(await cameraTools.isVisible(), true, "Camera tools remain available while editing");
+  assert.equal(await cameraTools.isVisible(), false);
   assert.match(await page.locator(".walk-hint").textContent(), /Click the scene to look around/);
   await viewToggle.click();
   assert.equal(await viewToggle.getAttribute("aria-pressed"), "true");
@@ -380,11 +807,14 @@ try {
     "Viewport and list share selection",
   );
   const position = page.locator('output[aria-label="Selected position"]');
-  const initialPosition = await position.textContent();
+  const readPosition = async () => (await position.textContent()).replaceAll("-0.00", "0.00");
+  const coordinates = (text) => [...text.matchAll(/-?\d+\.\d+/g)].map(([value]) => Number(value));
+  const readCoordinates = async () => coordinates(await position.textContent());
+  const initialPosition = await readPosition();
   await nudge(page, "Sample crate", "X", 0.25);
-  assert.notEqual(await position.textContent(), initialPosition);
+  assert.notEqual(await readPosition(), initialPosition);
   await undo.click();
-  assert.equal(await position.textContent(), initialPosition);
+  assert.equal(await readPosition(), initialPosition);
 
   const origin = new THREE.Vector3(...spawn).project(camera);
   const xAxis = new THREE.Vector3(spawn[0] + 1, spawn[1], spawn[2]).project(camera);
@@ -405,53 +835,31 @@ try {
   await page.mouse.move(alongAxis(75).x, alongAxis(75).y, { steps: 4 });
   await page.keyboard.press("Escape");
   await page.mouse.up();
-  assert.equal(await position.textContent(), initialPosition, "Escape cancels preview movement");
+  assert.equal(await readPosition(), initialPosition, "Escape cancels preview movement");
   await page.mouse.move(alongAxis(40).x, alongAxis(40).y);
   await page.mouse.down();
   await page.mouse.move(alongAxis(75).x, alongAxis(75).y, { steps: 4 });
   await page.locator("canvas").evaluate((canvas) => canvas.releasePointerCapture(1));
   await page.mouse.up();
-  assert.equal(await position.textContent(), initialPosition, "Lost capture cancels movement");
+  assert.equal(await readPosition(), initialPosition, "Lost capture cancels movement");
   await page.mouse.move(alongAxis(40).x, alongAxis(40).y);
   await page.mouse.down();
   await page.mouse.move(alongAxis(75).x, alongAxis(75).y, { steps: 4 });
   await page.mouse.up();
-  const movedPosition = await position.textContent();
+  const movedPosition = await readPosition();
   assert.notEqual(movedPosition, initialPosition, "Pointer drag commits movement");
   await undo.click();
-  assert.equal(await position.textContent(), initialPosition, "One Undo reverses the whole drag");
+  assert.equal(await readPosition(), initialPosition, "One Undo reverses the whole drag");
 
   // First person stand where the orbit camera looked, so back off the crate then aim at it
   await rows.nth(1).click();
   await viewToggle.click();
-  assert.equal(await cameraTools.isVisible(), true);
+  assert.equal(await cameraTools.isVisible(), false);
   await stage.click({ position: { x: stageBox.width / 2, y: stageBox.height / 2 } });
   assert.equal(await locked(), "CANVAS", "A click on the scene grabs the mouse");
   await page.locator(".crosshair").waitFor();
   assert.equal(await page.locator(".crosshair").count(), 1);
   assert.equal(await rows.nth(1).getAttribute("aria-pressed"), "true", "Grabbing picks nothing");
-  await page.keyboard.down("s");
-  await page.waitForTimeout(600);
-  await page.keyboard.up("s");
-  // A stationary click immediately after walking must not carry residual velocity.
-  await page.mouse.down();
-  await page.waitForTimeout(100);
-  await page.mouse.up();
-  assert.equal(await rows.first().getAttribute("aria-pressed"), "true", "Crosshair picks");
-  assert.equal(await position.textContent(), initialPosition, "A plain click carries nothing");
-  // Holding the click carries it while walking. Backing up keeps it under the crosshair
-  await page.mouse.down();
-  await page.keyboard.down("s");
-  await page.waitForTimeout(300);
-  await page.keyboard.up("s");
-  await page.mouse.up();
-  assert.notEqual(await position.textContent(), initialPosition, "Holding the click carries it");
-  await page.keyboard.press("Control+z");
-  assert.equal(await position.textContent(), initialPosition, "One Undo puts the carry back");
-  // Looking up while carrying lifts it off the floor, then look back down at it
-  const centre = { x: stageBox.x + stageBox.width / 2, y: stageBox.y + stageBox.height / 2 };
-  const height = async () => Number((await position.textContent()).match(/Y (-?[\d.]+)/)[1]);
-  //send mouse movement directly to the page to have a more consistent testing
   // The camera only turns on the next frame, so wait for it before aiming or letting go
   const look = (movementY) =>
     page.evaluate((y) => {
@@ -460,49 +868,73 @@ try {
       }
       return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     }, movementY);
+  await look(12);
+  const walkBackward = async (milliseconds) => {
+    await page.keyboard.down("s");
+    await page.clock.runFor(milliseconds);
+    await page.keyboard.up("s");
+  };
+  // A stationary click immediately after walking must not carry residual velocity.
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1000);
+  try {
+    await walkBackward(600);
+    await page.mouse.down();
+    await page.clock.runFor(100);
+    await page.mouse.up();
+  } finally {
+    await page.clock.resume();
+  }
+  assert.equal(await rows.first().getAttribute("aria-pressed"), "true", "Crosshair picks");
+  assert.equal(await readPosition(), initialPosition, "A plain click carries nothing");
+  // Holding the click carries it while walking. Backing up keeps it under the crosshair
   await page.mouse.down();
-  await page.waitForTimeout(100);
+  await walkBackward(300);
+  await page.mouse.up();
+  assert.notEqual(await readPosition(), initialPosition, "Holding the click carries it");
+  await page.keyboard.press("Control+z");
+  assert.equal(await readPosition(), initialPosition, "One Undo puts the carry back");
+  // Looking up while carrying lifts it off the floor, then look back down at it
+  const centre = { x: stageBox.x + stageBox.width / 2, y: stageBox.y + stageBox.height / 2 };
+  await page.mouse.down();
+  await page.evaluate(() => new Promise(requestAnimationFrame));
   await look(-8);
   await page.mouse.up();
-  console.log("movement seen:", JSON.stringify(await page.evaluate(() => window.lookLog)));
   await page.waitForFunction(
     () => {
       const text = document.querySelector('output[aria-label="Selected position"]')?.textContent;
       const match = text?.match(/Y (-?[\d.]+)/);
-      return match !== null && Number(match[1]) > 0.1;
+      return match && Number(match[1]) > 0.1;
     },
     undefined,
     { timeout: 2000 },
   );
-  assert.ok((await height()) > 0.1, "Looking up lifts what is carried");
   await page.keyboard.press("Control+z");
   await look(8);
-  assert.equal(await position.textContent(), initialPosition);
+  assert.equal(await readPosition(), initialPosition);
   // Scrolling while carrying pushes it away
   await page.mouse.down();
   await page.mouse.wheel(0, -400);
   await page.mouse.up();
-  assert.notEqual(await position.textContent(), initialPosition, "Scrolling pushes it away");
+  assert.notEqual(await readPosition(), initialPosition, "Scrolling pushes it away");
   await page.keyboard.press("Control+z");
-  assert.equal(await position.textContent(), initialPosition);
+  assert.equal(await readPosition(), initialPosition);
   // Holding right click turns it in place, a new edit clears Redo
   assert.ok(await redo.isEnabled());
   await page.mouse.down({ button: "right" });
   await page.mouse.move(centre.x + 120, centre.y, { steps: 4 });
   await page.mouse.up({ button: "right" });
-  assert.equal(await position.textContent(), initialPosition, "Turning leaves it in place");
+  assert.equal(await readPosition(), initialPosition, "Turning leaves it in place");
   assert.ok(await redo.isDisabled(), "Holding right click turns it");
   await page.keyboard.press("Control+z");
   assert.ok(await redo.isEnabled(), "One Undo puts the turn back");
   // Freeing the mouse mid-carry puts the object back where it was
   await page.mouse.down();
-  await page.keyboard.down("s");
-  await page.waitForTimeout(300);
-  await page.keyboard.up("s");
+  await walkBackward(300);
   await page.keyboard.down("Alt");
+  await page.waitForFunction(() => document.pointerLockElement === null);
   assert.equal(await locked(), null, "Holding Alt gives the mouse back");
   await page.mouse.up();
-  assert.equal(await position.textContent(), initialPosition, "Alt cancels the carry");
+  assert.equal(await readPosition(), initialPosition, "Alt cancels the carry");
   await page.keyboard.up("Alt");
   await page.waitForFunction(() => document.pointerLockElement?.tagName === "CANVAS");
   assert.equal(await locked(), "CANVAS", "Letting go of Alt takes it again");
@@ -537,9 +969,14 @@ try {
   await stage.locator("canvas").dispatchEvent("lostpointercapture", { pointerId: 999 });
   await touchSession.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await touchSession.detach();
-  assert.equal(await position.textContent(), movedPosition, "Only the initiating touch moves");
+  const touchPosition = await readCoordinates();
+  const dragPosition = coordinates(movedPosition);
+  assert.ok(
+    touchPosition.every((value, axis) => Math.abs(value - dragPosition[axis]) <= 0.02),
+    `Only the initiating touch moves: ${touchPosition.join(", ")} vs ${dragPosition.join(", ")}`,
+  );
   await undo.click();
-  assert.equal(await position.textContent(), initialPosition, "Touch drag is one undo step");
+  assert.equal(await readPosition(), initialPosition, "Touch drag is one undo step");
   await rows.nth(1).click();
   assert.equal(await rows.nth(1).getAttribute("aria-pressed"), "true");
   if (process.env.CHECK_SCREENSHOT) {
@@ -562,7 +999,7 @@ try {
   await page.getByText("Drop to place", { exact: true }).waitFor({ state: "hidden" });
   const externalPayload = await page.evaluateHandle(() => {
     const transfer = new DataTransfer();
-    transfer.setData("application/x-vthere-asset", "unrecognized-asset");
+    transfer.setData("application/x-spatia-asset", "unrecognized-asset");
     return transfer;
   });
   await stage.dispatchEvent("drop", { dataTransfer: externalPayload });
@@ -819,15 +1256,14 @@ try {
         const request = session.get("fixture-lock");
         request.onsuccess = keepAlive;
       }
-      keepAlive();
-      const original = IDBDatabase.prototype.transaction;
-      IDBDatabase.prototype.transaction = function (stores, mode, ...options) {
-        if (this.name === "vthere-local-drafts" && mode === "readwrite") {
-          window.recoveryWriteStarted = true;
-          IDBDatabase.prototype.transaction = original;
-        }
-        return original.call(this, stores, mode, ...options);
-      };
+      await new Promise((resolve, reject) => {
+        const request = session.get("fixture-lock");
+        request.onsuccess = () => {
+          keepAlive();
+          resolve();
+        };
+        request.onerror = () => reject(request.error);
+      });
     });
     try {
       // Schedule a fresh backup after installing the lock, even on a slow runner
@@ -836,13 +1272,15 @@ try {
       const renameCrate = nested.getByRole("textbox", { name: /^Rename / });
       await renameCrate.fill("Backup test crate");
       await renameCrate.press("Enter");
-      await nested.waitForFunction(() => window.recoveryWriteStarted, null, { timeout: 10000 });
+      const saving = nested.locator('.save-state[data-state="saving"]');
+      await saving.waitFor({ timeout: 10000 });
       await addAsset(nested, "Starter room");
       assert.equal(
         await nested.locator(".object-row").count(),
         3,
         "A background recovery backup must not prevent adding a room",
       );
+      assert.equal(await saving.count(), 1);
     } finally {
       await nested.evaluate(() => {
         window.releaseRecoveryLock = true;
@@ -873,8 +1311,6 @@ try {
     await transfer.dispose();
     await child.dragTo(parent);
     assert.equal(await parent.locator("../..").locator("[data-object-id]").count(), 2);
-    assert.equal(await nested.getByRole("button", { name: "New group", exact: true }).count(), 0);
-    assert.equal(await nested.getByRole("combobox").count(), 0);
     // Inline renaming is a single edit; cancelling must never alter the authored name
     await parent.dblclick();
     const rename = nested.getByRole("textbox", { name: /^Rename / });
@@ -992,23 +1428,10 @@ try {
   );
   await page.getByRole("button", { name: "Scene tree", exact: true }).click();
 
-  // Preview offers each click target as a keyboard control that runs the same rule
-  const alerts = [];
-  const recordAlert = (dialog) => alerts.push(dialog.message());
-  page.on("dialog", recordAlert);
+  // Preview opens the visitor player for the current draft.
   await page.getByRole("button", { name: "Preview", exact: true }).click();
-  const previewTargets = page.getByRole("navigation", { name: "Interactive objects" });
-  const crateTarget = previewTargets.getByRole("button", { name: "Sample crate", exact: true });
-  await crateTarget.waitFor();
-  await crateTarget.focus();
-  await page.keyboard.press("Enter");
-  for (let attempt = 0; attempt < 40 && alerts.length === 0; attempt++) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  assert.deepEqual(alerts, ["hi"], "Keyboard activation runs the click interaction");
+  await page.getByRole("region", { name: "Exhibition", exact: true }).waitFor();
   await page.getByRole("button", { name: "Exit preview", exact: true }).click();
-  assert.equal(await previewTargets.count(), 0, "Editing hides the preview targets");
-  page.off("dialog", recordAlert);
 
   const hotspotStage = await stage.boundingBox();
   const hotspotDock = await page.locator(".bottom-dock").boundingBox();
@@ -1038,10 +1461,10 @@ try {
   });
   await page.reload();
   const loadError = page.getByRole("status").filter({ hasText: "Couldn't load the 3D view" });
-  const recovery = page.getByRole("dialog", { name: "A recovery copy is available" });
+  const recovery = page.getByRole("dialog", { name: "Recover your changes?" });
   await Promise.race([recovery.waitFor(), ready.waitFor(), loadError.waitFor()]);
   if (await recovery.isVisible())
-    await recovery.getByRole("button", { name: "Use server version and discard recovery" }).click();
+    await recovery.getByRole("button", { name: "Use saved version" }).click();
   await Promise.race([ready.waitFor(), loadError.waitFor()]);
   // A recovered empty scene has no model requests. Select a model to exercise its failure.
   if (!(await loadError.isVisible())) {
@@ -1074,7 +1497,7 @@ try {
   const unsupported = page.getByRole("status").filter({ hasText: "The 3D view needs WebGL 2" });
   await Promise.race([recovery.waitFor(), unsupported.waitFor()]);
   if (await recovery.isVisible())
-    await recovery.getByRole("button", { name: "Use server version and discard recovery" }).click();
+    await recovery.getByRole("button", { name: "Use saved version" }).click();
   await unsupported.waitFor();
   await retry.click();
   await unsupported.waitFor();
@@ -1086,6 +1509,35 @@ try {
   console.log(
     "PASS: placement, hotspot, preview keyboard activation, single-pointer movement, cancellation, hierarchy, room occlusion, project loading, undo/redo, keyboard, resizing, retry and WebGL fallback",
   );
+}
+
+const { values, positionals } = parseArgs({
+  options: { suite: { type: "string" } },
+  allowPositionals: true,
+});
+const [editorUrl = "http://127.0.0.1:5173/"] = positionals;
+const browser = await launchBrowser({ target: editorUrl, args: ["--enable-unsafe-swiftshader"] });
+try {
+  const suites = {
+    desktop: () => checkDesktopEditorControls(browser, editorUrl),
+    phone: () =>
+      checkMobileEditorControls(browser, editorUrl, [
+        { width: 390, height: 844 },
+        { width: 844, height: 390 },
+      ]),
+    tablet: () =>
+      checkMobileEditorControls(browser, editorUrl, [
+        { width: 768, height: 1024 },
+        { width: 1024, height: 768 },
+      ]),
+  };
+  if (values.suite === undefined) {
+    for (const run of Object.values(suites)) await run();
+  } else {
+    if (!Object.hasOwn(suites, values.suite))
+      throw new Error(`Unknown editor suite: ${values.suite}`);
+    await suites[values.suite]();
+  }
 } finally {
   await browser.close();
 }

@@ -1,19 +1,15 @@
 /* Hallmark · Meshworks admin reference pages 6 and 8–10 · existing catalogue wiring retained */
 /* Keep gallery controls aligned and task dialogs large enough to inspect the selected asset */
-@import "@fontsource/inter/latin-400.css";
-@import "@fontsource/inter/latin-500.css";
-@import "@fontsource/inter/latin-600.css";
-@import "@fontsource/inter/latin-700.css";
-
+@import "../../shared/ui/control-colors.css";
 :root {
   --aa-font: var(--sp-font, "Inter", sans-serif);
   /* Share the same hierarchy across library pages, dialogs and menus */
   --aa-text-small: 12px;
   --aa-text-body: 14px;
   --aa-text-section: 16px;
-  --aa-text-card: 18px;
+  --aa-text-card: 15px;
   --aa-text-title: 24px;
-  --aa-text-page: 24px;
+  --aa-text-page: 25px;
   --aa-paper: #ffffff;
   --aa-surface: var(--sp-soft, #f7f5f2);
   --aa-upload-surface: #fffdfb;
@@ -28,7 +24,7 @@
   --aa-muted: var(--sp-muted, #77716a);
   --aa-border: var(--sp-border, #e7e2dc);
   --aa-placeholder: #c4c4c4;
-  --aa-focus: #69645e;
+  --aa-focus: var(--sp-focus, #85582f);
   --aa-cancel-ink: #515151;
   --aa-selected: #eeeae4;
   --aa-danger: #c94032;
@@ -40,12 +36,9 @@
   --aa-inset-edge: #817a7014;
   --aa-close-surface: var(--sp-close-surface, #f3f4f6);
   --aa-close-ink: var(--sp-close-ink, #4b5563);
-  --aa-scroll-track: #efede9;
-  --aa-scroll-thumb: #8f8981;
-  --aa-scroll-hover: #6f6961;
   --aa-avatar: var(--sp-avatar-surface, #ede4d8);
   --aa-avatar-ink: var(--sp-avatar-ink, #77604b);
-  --aa-panel: rgb(255 255 255 / 0.53);
+  --aa-panel: #f7f7f7;
   --aa-page: var(--aa-paper);
 }
 
@@ -71,7 +64,7 @@ html.asset-admin-preview-page,
   overflow: clip;
   isolation: isolate;
   height: 100dvh;
-  padding: 100px 80px 64px;
+  padding: 100px 80px var(--sp-workspace-bottom-space, 80px);
   margin: auto;
   font-family: var(--aa-font);
   color: var(--aa-ink);
@@ -81,33 +74,32 @@ html.asset-admin-preview-page,
 .asset-admin-preview::before,
 .asset-admin-preview::after {
   position: absolute;
-  z-index: -1;
+  z-index: 1;
   content: "";
   pointer-events: none;
   background-size: 100% 100%;
+  opacity: var(--sp-wash-opacity);
 }
 .asset-admin-preview::before {
-  left: -210px;
-  top: -248px;
+  left: var(--sp-wash-left-x);
+  top: var(--sp-wash-left-y);
   width: 993px;
   height: 993px;
-  background-image: url("../../shared/ui/assets/admin-ambient-left.svg");
+  background-image: url("../../shared/ui/assets/workspace-ambient-top.svg");
 }
 .asset-admin-preview::after {
-  left: calc(50% - 67px);
-  top: 183px;
+  left: var(--sp-wash-right-x);
+  top: var(--sp-wash-right-y);
   width: 1004px;
   height: 1004px;
-  background-image: url("../../shared/ui/assets/admin-ambient-right.svg");
+  background-image: url("../../shared/ui/assets/workspace-ambient-bottom.svg");
 }
-.asset-admin-preview > .sp-account-header {
+.asset-admin-preview-header {
+  z-index: 2;
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 80px;
+  inset: 0 0 auto;
 }
-.asset-admin-preview a {
+.asset-admin-preview a:not(.sp-header-brand) {
   color: var(--aa-ink);
   text-decoration: none;
 }
@@ -168,12 +160,10 @@ html.asset-admin-preview-page,
   min-height: 0;
   overflow: hidden;
   padding: 50px;
-  border: 1px solid var(--aa-paper);
+  border: 1px solid rgb(255 255 255 / 85%);
   border-radius: 50px;
   background: var(--aa-panel);
-  box-shadow:
-    inset 0 3px 12px var(--aa-inset-edge),
-    inset 0 -2px 8px var(--aa-inset-light);
+  box-shadow: inset 4px 5px 14px rgb(57 43 29 / 4%);
   color: var(--aa-ink);
   font: var(--aa-text-body)/1.5 var(--aa-font);
 }
@@ -219,8 +209,8 @@ html.asset-admin-preview-page,
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 44px;
-  padding: 8px 20px;
+  min-height: 36px;
+  padding: 0 16px;
   border: 1px solid var(--aa-border);
   border-radius: 999px;
   background: var(--aa-paper);
@@ -234,28 +224,34 @@ html.asset-admin-preview-page,
   transform: translateY(1px);
 }
 .asset-admin :is(button, input, [tabindex]):focus-visible,
-.asset-admin-preview :is(a, button, input, summary):focus-visible {
+.asset-admin-preview-controls :is(a, button, input, summary):focus-visible {
   outline: 3px solid var(--aa-focus);
   outline-offset: 3px;
 }
 .asset-admin button:disabled,
-.asset-admin input:disabled {
+.asset-admin input:disabled:not(.sp-row-select-input) {
   opacity: 0.55;
   cursor: not-allowed;
 }
 .asset-admin .asset-admin-primary {
-  background: var(--aa-ink);
+  --sp-button-primary-base: var(--aa-primary);
+  background: var(--aa-primary);
   color: var(--aa-paper);
-  border-color: var(--aa-ink);
+  border-color: var(--aa-primary);
 }
 .asset-admin-heading {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 32px;
   flex-shrink: 0;
 }
-.asset-admin-heading > div {
+.asset-admin-heading > div:first-child {
   flex: 0 0 35%;
+}
+.asset-admin-heading h1 {
+  letter-spacing: -0.5px;
+  text-box-trim: trim-start;
+  text-box-edge: cap alphabetic;
 }
 .asset-admin-heading p {
   margin-top: 8px;
@@ -265,10 +261,10 @@ html.asset-admin-preview-page,
 .asset-admin .asset-admin-close {
   display: grid;
   place-items: center;
-  flex: 0 0 40px;
-  width: 40px;
-  height: 40px;
-  min-height: 40px;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
   padding: 0;
   border: 0;
   line-height: 0;
@@ -277,10 +273,11 @@ html.asset-admin-preview-page,
 }
 .asset-admin-heading > .asset-admin-close {
   margin-left: auto;
+  align-self: flex-start;
 }
 .asset-admin-close svg {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
 }
 .asset-admin-close svg,
 .asset-admin-actions svg {
@@ -292,15 +289,35 @@ html.asset-admin-preview-page,
   flex: 1;
   max-width: 608px;
 }
-.asset-admin-search input {
+.asset-admin-search .sp-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: 30px;
+  min-width: 0;
+  position: relative;
+  height: 45px;
+  min-height: 45px;
+  padding: 0 22px;
+  border: 1px solid rgb(255 255 255 / 90%);
+  background-color: transparent;
+  background-image: linear-gradient(rgb(239 239 239 / 45%), rgb(245 245 245 / 45%) 55%);
+  background-size: 100% 100%;
+  box-shadow: inset 0 3px 7px rgb(0 0 0 / 7%);
+}
+.asset-admin-search .sp-search input {
   width: 100%;
-  height: 44px;
-  padding: 12px 48px 12px 24px;
-  border: 1px solid var(--aa-paper);
-  border-radius: 999px;
-  background: var(--aa-surface);
-  box-shadow: inset 0 2px 6px var(--aa-inset-edge);
-  font-size: var(--aa-text-small);
+  border: 0;
+  background: transparent;
+  outline-offset: 0;
+  position: relative;
+  z-index: 1;
+  box-sizing: border-box;
+  height: 22px;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  font: 400 13px/18px var(--sp-font, "Inter", sans-serif);
 }
 /* Keep the browser-provided clear action neutral alongside the custom search icon */
 .asset-admin-search input::-webkit-search-cancel-button {
@@ -308,11 +325,19 @@ html.asset-admin-preview-page,
   opacity: 0.7;
   cursor: pointer;
 }
-.asset-admin-search > svg {
-  position: absolute;
-  right: 18px;
-  top: 10px;
-  pointer-events: none;
+.asset-admin-search .sp-search > svg {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+}
+.asset-admin-search .sp-search:focus-within {
+  outline: 3px solid var(--aa-focus);
+  outline-offset: 3px;
+}
+.asset-admin-search .sp-search input:focus-visible {
+  outline: none;
 }
 .asset-admin-toolbar {
   display: flex;
@@ -325,31 +350,13 @@ html.asset-admin-preview-page,
   padding-bottom: 16px;
   border-bottom: 1px solid var(--aa-border);
 }
-.asset-admin-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.asset-admin-tabs button {
-  padding-inline: 12px;
-  background: transparent;
-  border-color: transparent;
-  color: var(--aa-muted);
-  font-weight: 400;
-}
-.asset-admin-tabs button[aria-pressed="true"] {
-  color: var(--aa-ink);
-  font-weight: 700;
-}
-
 /* Keep the toolbar fixed while the catalogue alone grows and scrolls */
 .asset-admin-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   overflow-x: clip;
-  padding: 2px 10px 8px 2px;
-  margin-right: 2px;
+  padding: 6px 0 8px 2px;
 }
 .asset-admin-grid {
   display: grid;
@@ -357,24 +364,18 @@ html.asset-admin-preview-page,
   align-content: start;
   gap: 10px;
 }
-.asset-admin-models .asset-admin-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
 .asset-admin-card {
   display: flex;
   flex-direction: column;
   min-width: 0;
   overflow: hidden;
-  border-radius: 18px;
+  border-radius: 16px;
   background: var(--aa-card);
 }
 .asset-admin-thumbnail {
   flex-shrink: 0;
-  height: 148px;
-  background: var(--aa-placeholder);
-}
-.asset-admin-models .asset-admin-thumbnail {
   height: 126px;
+  background: var(--aa-placeholder);
 }
 .asset-admin-thumbnail img,
 .asset-admin-detail-preview img {
@@ -398,20 +399,16 @@ html.asset-admin-preview-page,
 .asset-admin-card-content > div {
   display: flex;
   justify-content: space-between;
-  align-items: start;
+  align-items: flex-start;
+  min-height: 24px;
   gap: 12px;
   margin-bottom: 12px;
 }
 .asset-admin-card-content h2 {
-  font-size: var(--aa-text-body);
+  font-size: var(--aa-text-card);
+  line-height: 20px;
 }
 .asset-admin-card-content .asset-admin-visibility {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--aa-muted);
-  font-size: var(--aa-text-small);
-  white-space: nowrap;
   text-transform: capitalize;
 }
 .asset-admin-visibility svg {
@@ -420,12 +417,23 @@ html.asset-admin-preview-page,
 .asset-admin-card-content button {
   align-self: flex-start;
   margin-top: auto;
-  min-height: 44px;
+  min-height: 36px;
   padding: 4px 20px;
   font-size: var(--aa-text-small);
 }
+@media (min-width: 1101px) {
+  .asset-admin-card-content button {
+    min-width: 110px;
+    min-height: 26px;
+    padding: 0 12px;
+  }
+  .asset-admin .asset-admin-card {
+    min-height: 250px;
+  }
+}
 .asset-admin-card-content .asset-admin-primary,
 .asset-admin-dialog .asset-admin-primary {
+  --sp-button-primary-base: var(--aa-primary);
   background: var(--aa-primary);
   border-color: var(--aa-primary);
 }
@@ -438,12 +446,7 @@ html.asset-admin-preview-page,
   margin: 12px 0 20px;
   color: var(--aa-muted);
 }
-.asset-admin-skeleton {
-  height: 240px;
-  border-radius: 18px;
-  background: var(--aa-placeholder);
-  opacity: 0.4;
-}
+
 .asset-admin-denied {
   align-items: center;
   justify-content: center;
@@ -453,36 +456,31 @@ html.asset-admin-preview-page,
   margin: 16px 0 24px;
 }
 
-/* Keep asset tasks compact with the same inset controls as the other admin dialogs */
+/* Match the PDF task frame while retaining compact action buttons */
 .asset-admin-dialog {
-  --aa-text-title: 22px;
-  width: min(840px, calc(100% - 32px));
+  --aa-text-title: 25px;
+  width: min(960px, calc(100% - 32px));
   max-height: calc(100dvh - 40px);
   margin: auto;
-  padding: 24px;
+  padding: 48px;
   border: 1px solid var(--aa-dialog-border);
   border-radius: 20px;
   background: var(--aa-paper);
   color: var(--aa-heading);
   box-shadow: 0 16px 40px var(--aa-shadow);
 }
-/* File selection needs less room than model inspection */
-.asset-admin-dialog.asset-admin-dialog-upload {
-  --aa-text-title: 22px;
-  width: min(800px, calc(100% - 32px));
-  padding: 24px;
-}
+/* Upload and inspection share the reference frame */
 /* Both upload and inspection use the same wide preview area */
 .asset-admin-dialog .asset-admin-upload,
 .asset-admin-dialog .asset-admin-detail-preview {
   width: 100%;
-  min-height: 140px;
-  height: 160px;
-  aspect-ratio: auto;
+  min-height: 160px;
+  height: auto;
+  aspect-ratio: 2.23;
   border-radius: 20px;
 }
 .asset-admin-dialog h3 {
-  margin: 16px 0 12px;
+  margin: 24px 0 16px;
   font-size: var(--aa-text-title);
   line-height: 1.25;
 }
@@ -496,17 +494,15 @@ html.asset-admin-preview-page,
   flex-basis: 100%;
 }
 .asset-admin-metadata > summary {
-  min-height: 44px;
-  padding-block: 12px;
+  min-height: 36px;
+  padding-block: 8px;
   line-height: 20px;
-}
-.asset-admin-metadata > summary {
   width: fit-content;
   color: var(--aa-muted);
   cursor: pointer;
 }
 .asset-admin-metadata .asset-admin-review {
-  margin-bottom: 0;
+  margin-block: 1px 0;
 }
 
 .asset-admin-dialog::backdrop {
@@ -515,7 +511,7 @@ html.asset-admin-preview-page,
 .asset-admin-dialog-heading {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 24px;
   margin-bottom: 16px;
 }
@@ -555,7 +551,8 @@ html.asset-admin-preview-page,
   width: 44px;
   height: 44px;
 }
-.asset-admin-upload input {
+.asset-admin-upload input,
+.asset-admin-upload input:disabled {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -600,7 +597,7 @@ html.asset-admin-preview-page,
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 12px;
-  margin-top: 24px;
+  margin-top: 20px;
   align-items: center;
 }
 .asset-admin-actions button {
@@ -675,6 +672,7 @@ html.asset-admin-preview-page,
 .asset-admin-dialog .asset-admin-select > input,
 .asset-admin-dialog .asset-admin-select > output,
 .asset-admin-dialog .asset-admin-select > button {
+  font-weight: 600;
   border-color: var(--aa-dialog-border);
 }
 .asset-admin-dialog .asset-admin-actions > button {
@@ -753,69 +751,10 @@ html.asset-admin-preview-page,
   min-width: 140px;
 }
 
-/* Firefox uses these colours; Chromium gets a drawn track and rounded thumb below */
 .asset-admin-scroll,
 .asset-admin-dialog,
-.asset-admin-select-menu,
 .asset-admin-preview-controls {
-  scrollbar-width: thin;
-  scrollbar-color: var(--aa-scroll-thumb) var(--aa-scroll-track);
   scrollbar-gutter: stable;
-}
-@supports selector(::-webkit-scrollbar) {
-  .asset-admin-scroll,
-  .asset-admin-dialog,
-  .asset-admin-select-menu,
-  .asset-admin-preview-controls {
-    scrollbar-width: auto;
-    scrollbar-color: auto;
-  }
-}
-:is(
-  .asset-admin-scroll,
-  .asset-admin-dialog,
-  .asset-admin-select-menu,
-  .asset-admin-preview-controls
-)::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-:is(
-  .asset-admin-scroll,
-  .asset-admin-dialog,
-  .asset-admin-select-menu,
-  .asset-admin-preview-controls
-)::-webkit-scrollbar-track {
-  background: var(--aa-scroll-track);
-  border-radius: 8px;
-}
-:is(
-  .asset-admin-scroll,
-  .asset-admin-dialog,
-  .asset-admin-select-menu,
-  .asset-admin-preview-controls
-)::-webkit-scrollbar-thumb {
-  background: var(--aa-scroll-thumb);
-  border: 2px solid var(--aa-scroll-track);
-  border-radius: 8px;
-}
-:is(
-    .asset-admin-scroll,
-    .asset-admin-dialog,
-    .asset-admin-select-menu,
-    .asset-admin-preview-controls
-  )::-webkit-scrollbar-thumb:hover {
-  background: var(--aa-scroll-hover);
-}
-:is(
-  .asset-admin-scroll,
-  .asset-admin-dialog,
-  .asset-admin-select-menu,
-  .asset-admin-preview-controls
-)::-webkit-scrollbar-button {
-  display: none;
-  width: 0;
-  height: 0;
 }
 
 @media (max-width: 1050px) {
@@ -827,9 +766,6 @@ html.asset-admin-preview-page,
   }
   .asset-admin-heading {
     gap: 24px;
-  }
-  .asset-admin-models .asset-admin-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 @media (max-width: 850px) {
@@ -844,7 +780,7 @@ html.asset-admin-preview-page,
     flex-wrap: wrap;
     gap: 12px;
   }
-  .asset-admin-heading > div {
+  .asset-admin-heading > div:first-child {
     flex-basis: calc(100% - 52px);
   }
   .asset-admin-search {
@@ -854,8 +790,7 @@ html.asset-admin-preview-page,
   .asset-admin-heading .asset-admin-close {
     align-self: flex-start;
   }
-  .asset-admin-grid,
-  .asset-admin-models .asset-admin-grid {
+  .asset-admin-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .asset-admin-toolbar {
@@ -870,8 +805,7 @@ html.asset-admin-preview-page,
     padding: 20px;
     border-radius: 24px;
   }
-  .asset-admin-grid,
-  .asset-admin-models .asset-admin-grid {
+  .asset-admin-grid {
     grid-template-columns: minmax(0, 1fr);
   }
   .asset-admin-dialog {
@@ -928,7 +862,7 @@ html.asset-admin-preview-page,
 /* Keep field boundaries visible while preserving the reference's neutral inset surfaces */
 .asset-admin-preview-controls input,
 .asset-admin-select input {
-  border-color: var(--aa-scroll-thumb);
+  border-color: var(--sp-scroll-thumb);
 }
 
 .asset-admin-text-link {
@@ -937,7 +871,7 @@ html.asset-admin-preview-page,
   justify-content: flex-start;
   align-self: stretch;
   margin-right: auto;
-  min-height: 44px;
+  min-height: 36px;
   color: var(--aa-ink);
   font-size: var(--aa-text-body);
   text-underline-offset: 3px;
@@ -984,10 +918,7 @@ html.asset-admin-preview-page,
   margin: 4px 0 0;
 }
 .asset-admin-confirmation-warning {
-  color: var(--aa-danger);
-}
-.asset-admin-dialog-confirmation .asset-admin-actions {
-  margin-top: 20px;
+  color: var(--sp-danger-hover-ink);
 }
 .asset-admin-dialog-confirmation .asset-admin-actions svg {
   display: none;
@@ -1009,14 +940,21 @@ html.asset-admin-preview-page,
   line-height: 1.5;
 }
 /* Keep the title separate from the decision content */
+.asset-admin-dialog-confirmation .asset-admin-dialog-heading h2 {
+  text-box-trim: trim-start;
+  text-box-edge: cap alphabetic;
+}
 .asset-admin-dialog-confirmation .asset-admin-dialog-heading {
-  margin-bottom: 16px;
+  margin-bottom: 12px;
 }
 .asset-admin-dialog-confirmation .asset-admin-actions {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
-  margin-top: 16px;
+  margin-top: 33px;
+}
+.asset-admin-dialog-confirmation:has(.asset-admin-confirmation-warning) .asset-admin-actions {
+  margin-top: 30px;
 }
 .asset-admin-dialog-confirmation .asset-admin-actions button {
   width: 100%;
@@ -1032,31 +970,6 @@ html.asset-admin-preview-page,
   }
 }
 
-/* Separate preview, metadata and lifecycle actions without a stranded half-width field */
-.asset-admin-dialog-detail h3 {
-  margin-top: 16px;
-}
-.asset-admin-dialog-detail .asset-admin-retired-status {
-  margin-top: 20px;
-}
-.asset-admin-dialog-detail:not(.asset-admin-dialog-confirmation) .asset-admin-actions {
-  margin-top: 20px;
-}
-
-@media (max-width: 520px) {
-  /* Keep a long retained-use action from stranding Cancel on a separate right-aligned row */
-  .asset-admin-dialog-detail:has(.asset-admin-retired-status):not(.asset-admin-dialog-confirmation)
-    .asset-admin-actions {
-    display: flex;
-    flex-direction: column-reverse;
-  }
-  .asset-admin-dialog-detail:has(.asset-admin-retired-status):not(.asset-admin-dialog-confirmation)
-    .asset-admin-actions
-    > button {
-    width: 100%;
-  }
-}
-
 /* Preserve fixed metadata while matching the form's white surface and navy values */
 .asset-admin-dialog .asset-admin-select > :is(input, button):disabled {
   background: var(--aa-paper);
@@ -1064,21 +977,6 @@ html.asset-admin-preview-page,
   -webkit-text-fill-color: var(--aa-heading);
   border-color: var(--aa-dialog-border);
 }
-/* Keep retired details compact while preserving the regular view and confirmation spacing */
-.asset-admin-dialog-detail:has(.asset-admin-retired-status):not(.asset-admin-dialog-confirmation)
-  h3 {
-  margin-top: 16px;
-  margin-bottom: 8px;
-}
-.asset-admin-dialog-detail:has(.asset-admin-retired-status):not(.asset-admin-dialog-confirmation)
-  .asset-admin-retired-status {
-  margin-top: 12px;
-}
-.asset-admin-dialog-detail:has(.asset-admin-retired-status):not(.asset-admin-dialog-confirmation)
-  .asset-admin-actions {
-  margin-top: 12px;
-}
-
 /* Center empty and unavailable states within the remaining catalogue area, not the whole page */
 .asset-admin-scroll:has(.asset-admin-state) {
   display: grid;
@@ -1100,14 +998,20 @@ html.asset-admin-preview-page,
 }
 
 @media (max-width: 700px) {
+  .asset-admin-dialog-confirmation .asset-admin-actions {
+    margin-top: 31px;
+  }
+  .asset-admin-dialog-confirmation:has(.asset-admin-confirmation-warning) .asset-admin-actions {
+    margin-top: 28px;
+  }
+  .asset-admin-dialog-upload .asset-admin-actions:has(.asset-admin-metadata:not([open])) {
+    row-gap: 8px;
+  }
   .asset-admin-review {
     grid-template-columns: minmax(0, 1fr);
   }
   .asset-admin-dialog {
     --aa-text-title: 22px;
-    padding: 20px;
-  }
-  .asset-admin-dialog.asset-admin-dialog-upload {
     padding: 20px;
   }
   .asset-admin-dialog .asset-admin-upload,
@@ -1141,6 +1045,614 @@ html.asset-admin-preview-page,
 .asset-admin-detail-preview .asset-admin-audio-icon {
   height: auto;
 }
-.asset-admin-detail-preview audio {
+.asset-admin-detail-preview :is(audio, .asset-admin-audio-loading) {
   width: min(100%, 360px);
+}
+
+/* Leave the same separation between the page heading and catalogue toolbar as the reference. */
+@media (min-width: 801px) {
+  .asset-admin-toolbar {
+    margin-top: 40px;
+    margin-bottom: 20px;
+  }
+  .asset-admin-tabs {
+    transform: translateY(7px);
+  }
+  .asset-admin-tabs button:first-child {
+    margin-left: -13px;
+  }
+  .asset-admin-heading > .asset-admin-close {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+  }
+}
+
+/* Reserve a gutter only when an asset task actually overflows. */
+.asset-admin-dialog {
+  scrollbar-gutter: auto;
+}
+
+/* Preserve action colours while giving every enabled control a visible hover surface. */
+.asset-admin button:hover:not(:disabled) {
+  background: var(--sp-hover);
+}
+.asset-admin .asset-admin-primary:hover:not(:disabled) {
+  background: var(--sp-primary-hover);
+}
+.asset-admin .asset-admin-danger:hover:not(:disabled) {
+  background: var(--sp-danger-hover);
+}
+.asset-admin .asset-admin-close:hover:not(:disabled) {
+  background: var(--sp-close-hover);
+}
+.asset-admin-tabs button {
+  border-radius: 8px;
+}
+.asset-admin-tabs button:hover:not(:disabled),
+.asset-admin-tabs button[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--sp-hover);
+}
+.asset-admin-select-menu button:hover:not(:disabled) {
+  background: var(--sp-hover);
+}
+.asset-admin-select-menu button[aria-selected="true"]:hover:not(:disabled) {
+  background: var(--sp-hover);
+}
+.asset-admin-text-link {
+  border-radius: 8px;
+  padding: 8px;
+}
+.asset-admin-text-link:hover {
+  background: var(--sp-hover);
+}
+.asset-admin input:not([type="file"]):not(:disabled):not([readonly]) {
+  cursor: text;
+}
+.asset-admin-search .sp-search {
+  cursor: default;
+  user-select: none;
+}
+.asset-admin-search .sp-search input {
+  cursor: text;
+  user-select: text;
+}
+
+/* Preserve the PDF's page/card/form/hint hierarchy instead of one form-and-action size. */
+.asset-admin-fields .asset-admin-select > :is(label, span) {
+  font-size: 15px;
+  line-height: 20px;
+}
+.asset-admin-fields .asset-admin-select > :is(input, output, button) {
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.asset-admin-upload > span:not(.asset-admin-upload-symbol, .asset-admin-help) {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.asset-admin {
+  position: relative;
+}
+.asset-admin > * {
+  position: relative;
+  z-index: 2;
+}
+.asset-admin::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border: 1px solid rgb(255 255 255 / 85%);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation) {
+  --aa-text-title: 20px;
+  --aa-scroll-track: #efede9;
+  --aa-scroll-thumb: #8f8981;
+  width: min(780px, calc(100% - 32px));
+  padding: 32px;
+  overflow: hidden;
+}
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation) > form {
+  max-height: calc(100dvh - 106px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--aa-scroll-thumb) var(--aa-scroll-track);
+  padding: 8px;
+}
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation) .asset-admin-dialog-heading {
+  position: relative;
+  align-items: flex-start;
+  min-height: 27px;
+  margin-bottom: 16px;
+  padding-right: 52px;
+}
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation) .asset-admin-dialog-heading h2 {
+  text-box-trim: none;
+}
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation)
+  .asset-admin-dialog-heading
+  > .asset-admin-close {
+  position: absolute;
+  top: -4.5px;
+  right: 0;
+  font-size: var(--aa-text-title);
+  line-height: 1.25;
+}
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation)
+  .asset-admin-dialog-heading
+  > .asset-admin-close
+  svg {
+  width: 18px;
+  height: 18px;
+}
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation) .asset-admin-dialog-heading h2,
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation) h3 {
+  font-weight: 600;
+}
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation)
+  :is(.asset-admin-upload, .asset-admin-detail-preview) {
+  aspect-ratio: 2.23;
+  min-height: 140px;
+  border-radius: 16px;
+}
+.asset-admin-dialog-upload .asset-admin-upload {
+  padding: 16px;
+}
+.asset-admin-dialog-upload .asset-admin-upload-symbol {
+  width: 36px;
+  height: 36px;
+}
+.asset-admin-dialog-upload .asset-admin-upload-symbol svg {
+  width: 36px;
+  height: 36px;
+}
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation) h3 {
+  margin: 20px 0 12px;
+  line-height: 25px;
+}
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation) .asset-admin-fields {
+  gap: 12px;
+}
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation) .asset-admin-select {
+  gap: 6px;
+}
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation) .asset-admin-select > :is(span, label) {
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+}
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation)
+  .asset-admin-select
+  > :is(input, output, button) {
+  min-height: 40px;
+  padding: 9px 12px;
+  border-radius: 16px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+}
+/* The tag row matches the other detail values in size and shape */
+.asset-admin-dialog:not(.asset-admin-dialog-confirmation)
+  .asset-admin-select
+  > .asset-admin-tag-field {
+  min-height: 40px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 16px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+}
+.asset-admin-dialog-upload .asset-admin-actions {
+  margin-top: 12px;
+}
+.asset-admin-dialog-upload form > .asset-admin-metadata {
+  margin-top: 12px;
+}
+.asset-admin-dialog-upload .asset-admin-metadata:not([open]) + .asset-admin-actions {
+  margin-top: 4px;
+}
+.asset-admin-dialog :is(.asset-admin-actions, .asset-admin-review) > button {
+  min-height: 32px;
+  padding-inline: 16px;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 600;
+}
+.asset-admin-dialog-upload .asset-admin-metadata > summary {
+  min-height: 18px;
+  padding-block: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+.asset-admin-dialog-upload .asset-admin-metadata > summary:focus-visible {
+  outline: 3px solid var(--aa-focus);
+  outline-offset: 3px;
+}
+.asset-admin-dialog-upload .asset-admin-metadata[open] + .asset-admin-actions {
+  margin-top: 16px;
+}
+.asset-admin-dialog-upload .asset-admin-metadata .asset-admin-review {
+  margin-block: 4px 0;
+}
+@media (max-width: 700px) {
+  .asset-admin-dialog:not(.asset-admin-dialog-confirmation) {
+    padding: 12px;
+  }
+  .asset-admin-dialog:not(.asset-admin-dialog-confirmation) > form {
+    max-height: calc(100dvh - 66px);
+  }
+}
+
+.asset-admin-heading > .asset-admin-close {
+  background: var(--sp-close-surface);
+  color: #292723;
+}
+.asset-admin-heading > .asset-admin-close:hover:not(:disabled) {
+  background: var(--sp-close-hover);
+}
+.asset-admin-scroll .asset-admin-state h2 {
+  font-size: 14px;
+  line-height: 20px;
+}
+.asset-admin-scroll .asset-admin-state p {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.asset-admin-loading-card .asset-admin-card-content {
+  gap: 12px;
+}
+
+.asset-admin-dialog-detail:not(.asset-admin-dialog-confirmation) .asset-admin-actions {
+  margin-top: 16px;
+}
+.asset-admin-dialog-detail:not(.asset-admin-dialog-confirmation)
+  .asset-admin-metadata[open]
+  + .asset-admin-actions {
+  margin-top: 16px;
+}
+.asset-admin-dialog-detail .asset-admin-actions > button svg {
+  width: 16px;
+  height: 16px;
+}
+.asset-admin-dialog-detail .asset-admin-metadata {
+  margin-top: 16px;
+}
+.asset-admin-dialog-detail .asset-admin-metadata > summary {
+  font-size: 12px;
+  line-height: 18px;
+  min-height: 0;
+  padding-block: 0;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+}
+.asset-admin-dialog-detail .asset-admin-text-link {
+  min-height: 32px;
+  height: 32px;
+  padding: 0;
+  align-self: center;
+  font-size: 13px;
+  line-height: 20px;
+}
+.asset-admin-dialog-detail .asset-admin-metadata > summary:focus-visible {
+  outline: 3px solid var(--aa-focus);
+  outline-offset: 3px;
+}
+.asset-admin-dialog-detail .asset-admin-metadata .asset-admin-review {
+  margin-block: 12px 0;
+  gap: 16px;
+  font-size: 12px;
+  line-height: 18px;
+}
+.asset-admin-dialog-detail .asset-admin-metadata dt {
+  color: var(--aa-dialog-muted);
+  font-weight: 500;
+}
+.asset-admin-dialog-detail .asset-admin-metadata dd {
+  margin-top: 6px;
+  color: var(--aa-heading);
+  font-weight: 400;
+}
+.asset-admin-dialog-detail
+  :is(.asset-admin-retired-status, .asset-admin-validation, .asset-admin-message) {
+  font-size: 12px;
+  line-height: 18px;
+}
+.asset-admin-dialog-detail .asset-admin-retired-status {
+  margin-top: 16px;
+}
+@media (max-width: 520px) {
+  .asset-admin-dialog-detail:not(.asset-admin-dialog-confirmation) .asset-admin-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .asset-admin-dialog-detail:not(.asset-admin-dialog-confirmation) .asset-admin-text-link {
+    justify-self: start;
+    margin-right: 0;
+  }
+}
+
+@media (max-width: 520px) {
+  .asset-admin-dialog-detail:not(.asset-admin-dialog-confirmation)
+    .asset-admin-actions
+    > button:last-child:nth-child(3) {
+    grid-column: 1 / -1;
+  }
+}
+
+.asset-admin-card {
+  position: relative;
+}
+.asset-admin-card-content h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.asset-admin-dialog .asset-admin-edit-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  justify-content: flex-start;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.asset-admin .asset-admin-edit-title:hover:not(:disabled) {
+  background: transparent;
+  box-shadow: none;
+}
+.asset-admin-edit-title .sp-plain-label {
+  text-box-edge: cap alphabetic;
+}
+.asset-admin-edit-title svg {
+  width: 0.8em;
+  height: 0.8em;
+  flex-shrink: 0;
+  color: var(--aa-muted);
+}
+.asset-admin-name {
+  grid-column: 1 / -1;
+}
+.asset-admin-field-wrapper {
+  min-width: 0;
+}
+.asset-admin-dialog-detail .asset-admin-dialog-heading h2 {
+  min-width: 0;
+  flex: 1;
+}
+.asset-admin-title-input,
+.asset-admin-title-input input {
+  display: block;
+  width: 100%;
+}
+.asset-admin-title-input input {
+  box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: var(--aa-paper);
+  color: inherit;
+  font: inherit;
+}
+.asset-admin-dialog-edit {
+  box-sizing: border-box;
+  max-width: calc(100% - 32px);
+}
+.asset-admin-dialog-edit:not(.asset-admin-dialog-confirmation) > form {
+  height: 100%;
+  box-sizing: border-box;
+}
+.asset-admin-dialog-edit .asset-admin-upload {
+  margin-bottom: 20px;
+}
+.asset-admin-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-inline-start: auto;
+}
+.sp-shell[data-account-role="Administrator"] .asset-admin-toolbar-actions .sp-selection-toggle {
+  translate: none;
+  margin: 0;
+}
+.sp-shell[data-account-role="Administrator"] .asset-admin-toolbar-actions .sp-account-bulk-delete {
+  height: 32px;
+  min-height: 32px;
+  padding-inline: 10px;
+}
+.asset-admin-toolbar-actions .sp-selection-summary {
+  align-items: center;
+}
+.sp-shell[data-account-role="Administrator"]
+  .asset-admin-toolbar-actions:has(.sp-selection-summary)
+  :is([role="status"], .sp-button-label) {
+  line-height: 1;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+  translate: none;
+  transform: none;
+}
+.sp-shell .asset-admin .asset-admin-card > input.sp-row-select-input:disabled {
+  opacity: 0;
+}
+.asset-admin-card > .sp-selection-marker {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-start: 8px;
+  pointer-events: none;
+}
+.asset-admin-card:has(> .sp-row-select-input:is(:checked, :hover:enabled)) {
+  background-color: var(--sp-selection-row-active);
+}
+.asset-admin .asset-admin-bulk-outcome {
+  margin-bottom: 12px;
+}
+
+.asset-admin-card .asset-admin-status-permanent {
+  color: var(--sp-danger-hover-ink);
+  background: var(--sp-danger-hover);
+  text-transform: none;
+}
+
+/* Tags span the full form width; chips toggle shared tags and the input adds new ones */
+.asset-admin-tags {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 8px;
+  font: var(--aa-text-body)/1.4 var(--aa-font);
+}
+.asset-admin-tags > legend {
+  margin-bottom: 8px;
+  padding: 0;
+  color: var(--aa-dialog-muted);
+  font-weight: 600;
+}
+.asset-admin-tag-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.asset-admin-tag {
+  padding: 6px 14px;
+  border: 1px solid var(--aa-dialog-border);
+  border-radius: 999px;
+  background: var(--aa-paper);
+  color: var(--aa-heading);
+  font: 600 var(--aa-text-small)/1.3 var(--aa-font);
+  cursor: pointer;
+}
+.asset-admin-tag[aria-pressed="true"] {
+  border-color: var(--aa-primary);
+  background: var(--aa-primary);
+  color: var(--aa-paper);
+}
+.asset-admin-tag:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+/* The toolbar tag menu sits between the tabs and Add; its label is read aloud but not shown */
+.asset-admin-tag-filter {
+  flex: 0 1 220px;
+  margin-left: auto;
+}
+.asset-admin-tag-filter > label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+/* Chosen tags read as bubbles everywhere; the X takes one tag off the asset */
+.asset-admin-tag-bubbles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.asset-admin-tag-bubble {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px 4px 12px;
+  border: 1px solid var(--aa-primary);
+  border-radius: 999px;
+  background: var(--aa-primary);
+  color: var(--aa-paper);
+  font: 600 var(--aa-text-small)/1.3 var(--aa-font);
+}
+.asset-admin-tag-bubble:not(:has(button)) {
+  padding-right: 12px;
+}
+.asset-admin-tag-bubble > button {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.asset-admin-tag-bubble > button:hover:not(:disabled),
+.asset-admin-tag-bubble > button:focus-visible {
+  background: color-mix(in srgb, var(--aa-paper) 25%, transparent);
+}
+.asset-admin-tag-bubble > button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+/* The details row matches the other read-only fields, with bubbles in place of text */
+.asset-admin-tag-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 8px 8px 14px;
+  border: 1px solid var(--aa-dialog-border);
+  border-radius: 20px;
+  background: var(--aa-paper);
+}
+.asset-admin-tag-none {
+  color: var(--aa-heading);
+  font-weight: 600;
+}
+.asset-admin-tag-field > button {
+  display: inline-grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--aa-muted);
+  cursor: pointer;
+}
+.asset-admin-tag-field > button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+.asset-admin-tag-add {
+  display: flex;
+  gap: 8px;
+}
+.asset-admin-tag-add > input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 1px solid var(--aa-dialog-border);
+  border-radius: 20px;
+  background: var(--aa-paper);
+  color: var(--aa-heading);
+  font: 500 var(--aa-text-body)/1.4 var(--aa-font);
+}
+.asset-admin-tag-hint {
+  margin: 0;
+  color: var(--aa-dialog-muted);
+  font-size: var(--aa-text-small);
 }

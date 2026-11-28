@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { buildBrowserEditor } from "./build-browser-editor.mjs";
 import { launchBrowser } from "../../web/tests/browser-security.mjs";
 import { placeAtRoomCenter } from "../../web/tests/placement-fixture.mjs";
 
@@ -14,6 +14,8 @@ const [
   editorDirectory,
   artifactDirectory,
   authoringJson,
+  scenario = "all",
+  editorBuild,
 ] = process.argv.slice(2);
 const authoring = JSON.parse(authoringJson);
 const target = new URL(origin);
@@ -22,19 +24,21 @@ assert.equal(target.hostname, "127.0.0.1");
 assert.ok(
   userName && projectId && environmentId && modelId && editorDirectory && artifactDirectory,
 );
+assert.ok(["rooms", "authoring", "all"].includes(scenario));
 await mkdir(artifactDirectory, { recursive: true });
-const webRoot = fileURLToPath(new URL("../../web/", import.meta.url)).replaceAll("\\", "/");
-const { build } = await import("../../web/node_modules/vite/dist/node/index.js");
-await build({
-  configFile: webRoot + "vite.config.ts",
-  logLevel: "silent",
-  build: { write: true, outDir: editorDirectory, emptyOutDir: false },
-});
+// Use the process-shared build when prepared; standalone room checks build their own.
+if (scenario !== "authoring" && editorBuild !== "prepared") {
+  console.time("Production editor build");
+  await buildBrowserEditor(editorDirectory);
+  console.timeEnd("Production editor build");
+}
+console.time(`${scenario} Chrome startup`);
 const browser = await launchBrowser({
   target: origin,
   args: ["--enable-unsafe-swiftshader"],
   verificationOutput: "stdout",
 });
+console.timeEnd(`${scenario} Chrome startup`);
 const contexts = [];
 let page;
 const errors = [];
@@ -42,31 +46,22 @@ const failedResponses = [];
 const consoleErrors = [];
 
 async function openEditor(id = projectId) {
+  console.time("Fresh context and login");
   const context = await browser.newContext({
     ignoreHTTPSErrors: true,
     viewport: { width: 1440, height: 1024 },
   });
   contexts.push(context);
   await context.addInitScript(() => {
-    window.spatialPlays = 0;
-    const create = AudioContext.prototype.createBufferSource;
-    AudioContext.prototype.createBufferSource = function (...args) {
-      const source = create.apply(this, args);
-      const start = source.start.bind(source);
-      const connect = source.connect.bind(source);
-      let started = false;
-      source.start = (...values) => {
-        started = true;
-        return start(...values);
-      };
-      source.connect = (destination, ...values) => {
-        if (started && destination instanceof PannerNode) {
-          window.spatialPlays++;
-          window.spatialContext = this;
-        }
-        return connect(destination, ...values);
-      };
-      return source;
+    const connect = MediaElementAudioSourceNode.prototype.connect;
+    MediaElementAudioSourceNode.prototype.connect = function (destination, ...args) {
+      const result = connect.call(this, destination, ...args);
+      if (
+        destination instanceof PannerNode &&
+        this.mediaElement.matches("audio[data-spatial-owner]")
+      )
+        window.spatialSource = this;
+      return result;
     };
   });
   const next = await context.newPage();
@@ -86,15 +81,20 @@ async function openEditor(id = projectId) {
   await next.getByLabel("Username", { exact: true }).fill(userName);
   await next.getByLabel("Password", { exact: true }).fill("Synthetic-long-password1!");
   await next.getByRole("button", { name: "Log in", exact: true }).click();
-  await next.getByRole("link", { name: "Go to projects", exact: true }).waitFor();
+  await next.waitForURL(origin + "/home");
   const session = await next.evaluate(async () => {
     const response = await fetch("/api/v1/auth/session", { cache: "no-store" });
     return { status: response.status, value: await response.json() };
   });
   assert.equal(session.status, 200);
   assert.equal(session.value.developmentAssetsAllowed, false);
+  console.timeEnd("Fresh context and login");
+  console.time("Load editor and scene");
   await next.goto(`${origin}/?projectId=${encodeURIComponent(id)}`);
   await next.getByRole("status").filter({ hasText: "Scene ready" }).waitFor();
+  const chooser = next.getByRole("button", { name: "Close base model chooser", exact: true });
+  if (await chooser.isVisible()) await chooser.click();
+  console.timeEnd("Load editor and scene");
   return next;
 }
 
@@ -115,7 +115,7 @@ function waitForSave(current) {
   );
 }
 
-try {
+async function checkRooms() {
   page = await openEditor();
   const thirdPerson = page.getByRole("button", { name: "Third person", exact: true });
   if ((await thirdPerson.getAttribute("aria-pressed")) !== "true") await thirdPerson.click();
@@ -213,8 +213,14 @@ try {
     path: path.join(artifactDirectory, "02-reopened.png"),
     animations: "disabled",
   });
-  // A new real project must keep normal asset placement working after reopening
   await page.context().close();
+  console.log(
+    "production adjoining room saved and reopened with approved UUID, position and rotation",
+  );
+}
+
+async function checkAssetAuthoring() {
+  // A new real project must keep normal asset placement working after reopening
   page = await openEditor(authoring.projectId);
   await page.getByRole("button", { name: "Asset library", exact: true }).click();
   await page
@@ -222,12 +228,10 @@ try {
     .getByRole("button", { name: "Approved sample crate", exact: true })
     .click();
   await page.locator(".asset-picker").getByRole("button", { name: "Add", exact: true }).click();
-  saved = waitForSave(page);
+  let saved = waitForSave(page);
   await placeAtRoomCenter(page);
   assert.equal((await saved).status(), 200);
-  await page
-    .locator('.save-state[data-state="saved"]')
-    .waitFor();
+  await page.locator('.save-state[data-state="saved"]').waitFor();
   let authored = await readProject(page);
   assert.equal(
     authored.document.scenes[0].objects.filter((object) => object.assetId === authoring.crateId)
@@ -256,14 +260,13 @@ try {
     })(),
   ]);
   assert.equal(dropped.status(), 200);
-  await page
-    .locator('.save-state[data-state="saved"]')
-    .waitFor();
+  await page.locator('.save-state[data-state="saved"]').waitFor();
   authored = await readProject(page);
   const crates = authored.document.scenes[0].objects.filter(
     (object) => object.assetId === authoring.crateId,
   );
   assert.equal(crates.length, 2);
+  console.log("Production asset placement saved through both Add and drag");
 
   // Approved production audio must survive saving and use its retained bytes after reopening
   await page.locator(`.object-row[data-object-id="${crates[0].id}"]`).click();
@@ -277,9 +280,7 @@ try {
   saved = waitForSave(page);
   await library.getByRole("button", { name: "Add", exact: true }).click();
   assert.equal((await saved).status(), 200);
-  await page
-    .locator('.save-state[data-state="saved"]')
-    .waitFor();
+  await page.locator('.save-state[data-state="saved"]').waitFor();
   await page.context().close();
   page = await openEditor(authoring.projectId);
   authored = await readProject(page);
@@ -298,16 +299,28 @@ try {
       ),
     ),
   );
+  const audioPath = `/api/v1/projects/${authoring.projectId}/assets/${authoring.audioId}/bytes`;
+  // The player retries temporary 429/503 responses. Check the result of that same playback request.
   const audioBytes = page.waitForResponse(
-    (response) => response.url().includes(authoring.audioId) && response.url().endsWith("/bytes"),
+    (response) =>
+      new URL(response.url()).pathname === audioPath && ![429, 503].includes(response.status()),
   );
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   const playing = await audioBytes;
   assert.equal(playing.status(), 200);
   assert.equal(playing.headers()["content-type"], "audio/mp4");
-  await page.waitForFunction(
-    () => window.spatialPlays > 0 && window.spatialContext?.state === "running",
-  );
+  await page.getByLabel("Exhibition view", { exact: true }).waitFor({ state: "visible" });
+  await page.getByLabel("Exhibition view", { exact: true }).click({ position: { x: 20, y: 20 } });
+  await page.waitForFunction((ownerId) => {
+    const source = window.spatialSource;
+    const audio = source?.mediaElement;
+    return (
+      source?.context.state === "running" &&
+      audio.dataset.spatialOwner === ownerId &&
+      !audio.paused &&
+      audio.currentTime > 0
+    );
+  }, crates[0].id);
   await page.screenshot({
     path: path.join(artifactDirectory, "03-production-spatial-audio.png"),
     animations: "disabled",
@@ -315,10 +328,14 @@ try {
   console.log(
     "production new project Add, reopen, drag and retained spatial audio playback passed",
   );
+}
+
+try {
+  console.time(`${scenario} browser interactions`);
+  if (scenario !== "authoring") await checkRooms();
+  if (scenario !== "rooms") await checkAssetAuthoring();
   assert.deepEqual(errors, []);
-  console.log(
-    "production adjoining room saved and reopened with approved UUID, position and rotation",
-  );
+  console.timeEnd(`${scenario} browser interactions`);
 } catch (error) {
   if (page && !page.isClosed()) {
     console.error(

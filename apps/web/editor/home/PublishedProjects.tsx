@@ -14,7 +14,7 @@ export function PublishedProjects({
   if (!rows.some((row) => links.has(row.project.projectId)))
     return (
       <p className="sp-dashboard-state" role="status">
-        No published projects are available yet.
+        No published projects yet.
       </p>
     );
   return (

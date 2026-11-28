@@ -2,6 +2,37 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 
+export function createLoopbackBridge(origin, { ca } = {}) {
+  const target = new URL(normalizeLoopbackOrigin(origin));
+  const transport = target.protocol === "https:" ? https : http;
+  return http.createServer((incoming, outgoing) => {
+    const forwarded = transport.request(
+      target,
+      {
+        ca,
+        lookup: lookupLoopback,
+        autoSelectFamily: true,
+        path: incoming.url,
+        method: incoming.method,
+        headers: { ...incoming.headers, host: target.host },
+      },
+      (response) => {
+        response.on("error", () => outgoing.destroy());
+        outgoing.writeHead(response.statusCode, response.headers);
+        response.pipe(outgoing);
+      },
+    );
+    forwarded.on("error", () => {
+      if (outgoing.destroyed) return;
+      if (!outgoing.headersSent) outgoing.writeHead(502);
+      outgoing.end();
+    });
+    incoming.on("aborted", () => forwarded.destroy());
+    outgoing.on("close", () => forwarded.destroy());
+    incoming.pipe(forwarded);
+  });
+}
+
 // Chromium must be launched with proxy bypass '<-loopback>' so local requests
 // also pass through this allowlist. Do not use routing interception: it disables
 // the browser HTTP cache. This proxy leaves origin cache headers unchanged.
@@ -142,7 +173,28 @@ export async function createLoopbackProxy(origins) {
             return;
           }
         }
-        res.writeHead(response.statusCode, response.rawHeaders);
+        // Each proxy hop owns its connection; upstream close headers must not
+        // close Chrome's separate connection while it is loading page modules.
+        const hopHeaders = new Set([
+          "connection",
+          "keep-alive",
+          "proxy-authenticate",
+          "proxy-authorization",
+          "proxy-connection",
+          "te",
+          "trailer",
+          "transfer-encoding",
+          "upgrade",
+          ...(response.headers.connection ?? "")
+            .split(",")
+            .map((name) => name.trim().toLowerCase()),
+        ]);
+        const headers = [];
+        for (let index = 0; index < response.rawHeaders.length; index += 2) {
+          if (!hopHeaders.has(response.rawHeaders[index].toLowerCase()))
+            headers.push(response.rawHeaders[index], response.rawHeaders[index + 1]);
+        }
+        res.writeHead(response.statusCode, headers);
         response.pipe(res);
       },
     );

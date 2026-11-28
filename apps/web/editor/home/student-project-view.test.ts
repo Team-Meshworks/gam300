@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { StudentProjectDetails } from "./StudentProjects";
-import { CreatorProjectCard } from "./CreatorProjectCard";
+import { CreatorProjectCard, CreatorApproval } from "./CreatorProjectCard";
 
 it("does not infer publication eligibility for a visible project without an assignment mapping", () => {
   const html = renderToStaticMarkup(
@@ -29,7 +29,7 @@ it("does not infer publication eligibility for a visible project without an assi
   );
 });
 
-it("shows the selected student's project details and opens that project", () => {
+it("shows the selected student's project details and open control", () => {
   const html = renderToStaticMarkup(
     createElement(StudentProjectDetails, {
       row: {
@@ -58,11 +58,13 @@ it("shows the selected student's project details and opens that project", () => 
       feedbackError: "",
       actorId: "student",
       onClose: vi.fn(),
+      onRetryDetails: vi.fn(),
       onOpen: vi.fn(),
     }),
   );
   expect(html).toContain("Silk Road");
   expect(html).toContain("Explore trade");
+  expect(html).not.toContain("Project ID:");
   expect(html).toContain("Build a museum");
   expect(html).toContain("Open project");
   expect(html).toContain('aria-label="Reviews"');
@@ -88,9 +90,47 @@ it("offers Start Editing for a project with no saved revisions", () => {
       feedbackError: "",
       actorId: "student",
       onClose: vi.fn(),
+      onRetryDetails: vi.fn(),
       onOpen: vi.fn(),
     }),
   );
   expect(html).toContain("Start Editing");
   expect(html).not.toContain('aria-label="Reviews"');
 });
+
+it.each([
+  ["pending", "Awaiting Approval"],
+  ["approved", "Approved"],
+] as const)(
+  "shows confirmed %s approval ahead of stale assignment data",
+  (submittedState, label) => {
+    const html = renderToStaticMarkup(
+      createElement(CreatorApproval, {
+        row: {
+          project: {
+            projectId: "project",
+            title: "Exhibit",
+            revision: 0,
+            updatedAt: "2026-11-10T00:00:00Z",
+            archived: false,
+            permissions: { canEdit: true, canManage: false, canPublish: false },
+          },
+          assignment: {
+            className: "History",
+            details: {
+              assignmentId: "assignment",
+              title: "Exhibit",
+              description: "Explore trade",
+              instructions: "Build a museum",
+              dueAtUnixSeconds: 1900000000,
+              projects: [{ studentId: "student", projectId: "project", reviewState: "returned" }],
+            },
+          },
+        },
+        submittedState,
+      }),
+    );
+    expect(html).toContain(label);
+    expect(html).not.toContain("Not Approved");
+  },
+);

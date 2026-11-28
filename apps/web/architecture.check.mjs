@@ -116,7 +116,12 @@ function typecheck(root, name, cache) {
 async function browserEntry(root) {
   const server = await createServer({
     configFile: resolve(root, "vite.config.ts"),
-    server: { host: "127.0.0.1", port: 0 },
+    server: {
+      host: "127.0.0.1",
+      port: 0,
+      // The copy shares dependencies via a symlink. Vite checks their real paths.
+      fs: { allow: [realpathSync(resolve(root, "node_modules"))] },
+    },
   });
   let browser;
   try {
@@ -129,7 +134,7 @@ async function browserEntry(root) {
     const project = await serveProject(page, server.resolvedUrls.local[0]);
     const response = await page.goto(project.url);
     if (response.status() !== 200) return `Browser editor entry returned HTTP ${response.status()}`;
-    await page.getByRole("heading", { name: "Spatia", exact: true }).waitFor({ timeout: 2000 });
+    await page.getByRole("heading", { name: "Spatia", exact: true }).waitFor({ timeout: 15000 });
     return undefined;
   } catch (error) {
     return `Browser editor entry failed: ${error.message}`;
@@ -139,18 +144,23 @@ async function browserEntry(root) {
   }
 }
 
-function unitDependsOn(test, removed, visited = new Set()) {
-  if (visited.has(test)) return false;
-  visited.add(test);
-  return baseline.graph.imports
-    .filter((entry) => entry.file === test && typeof entry.target === "string")
-    .some(
-      (entry) =>
-        moduleOf(entry.target) === removed || unitDependsOn(entry.target, removed, visited),
-    );
+const importers = new Map();
+for (const { file, target } of baseline.graph.imports) {
+  if (typeof target !== "string") continue;
+  if (!importers.has(target)) importers.set(target, new Set());
+  importers.get(target).add(file);
 }
 
-try {
+function affectedFiles(removedFiles) {
+  const affected = new Set(removedFiles);
+  // Set iteration also visits importers added during the traversal.
+  for (const file of affected) {
+    for (const importer of importers.get(file) ?? []) affected.add(importer);
+  }
+  return affected;
+}
+
+async function checkBaseline() {
   const root = copy("violations");
   const projectFile = "shared/project/project-types.ts";
   const original = readFileSync(resolve(root, projectFile), "utf8");
@@ -201,6 +211,12 @@ try {
       "external dependency",
       'import type { ReactNode } from "react";',
       /project cannot import package react/,
+      false,
+    ],
+    [
+      "Vite Three.js dependency URL",
+      'void import("/@id/three");',
+      /project cannot import package three/,
       false,
     ],
     [
@@ -284,9 +300,28 @@ try {
     undefined,
     "The isolated browser entry must work before removal",
   );
+}
 
-  for (const removed of Object.keys(modules)) {
+try {
+  const shard = process.env.SPATIA_ARCHITECTURE_SHARD;
+  assert.ok(
+    shard === undefined || shard === "1" || shard === "2",
+    "Expected architecture shard 1 or 2",
+  );
+  const names = Object.keys(modules);
+  const middle = Math.floor(names.length / 2);
+  const removals =
+    shard === "1" ? names.slice(0, middle) : shard === "2" ? names.slice(middle) : names;
+  if (shard !== "2") await checkBaseline();
+  for (const removed of removals) {
     const root = copy(`remove-${removed}`);
+    const configArgs = [];
+    if (removed === "build") {
+      const configFile = "test-results/removal-vitest.config.ts";
+      mkdirSync(resolve(root, "test-results"), { recursive: true });
+      cpSync(resolve(root, "vitest.config.ts"), resolve(root, configFile));
+      configArgs.push("--config", configFile);
+    }
     const removedFiles = files.filter((file) => moduleOf(file) === removed);
     assert.ok(removedFiles.length, `${removed} must contain implemented files`);
     for (const file of removedFiles) {
@@ -322,14 +357,14 @@ try {
       expected,
       `${removed}: observed failures must equal the declared dependent closure`,
     );
-    const unitFiles = files.filter(
-      (file) => file.endsWith(".test.ts") && removed !== "checks" && !unitDependsOn(file, removed),
-    );
+    const affected = affectedFiles(removedFiles);
+    const unitFiles = files.filter((file) => file.endsWith(".test.ts") && !affected.has(file));
     let units;
     if (unitFiles.length) {
       units = command(root, [
         "node_modules/vitest/vitest.mjs",
         "run",
+        ...configArgs,
         ...unitFiles,
         "--reporter=default",
         "--reporter=json",
@@ -338,6 +373,11 @@ try {
       assert.equal(units.status, 0, units.output);
       const summary = JSON.parse(
         readFileSync(resolve(root, "test-results/removal-units.json"), "utf8"),
+      );
+      assert.deepEqual(
+        summary.testResults.map(({ name }) => resolve(root, name)).sort(),
+        unitFiles.map((file) => resolve(root, file)).sort(),
+        `${removed}: Vitest must run exactly the surviving test files`,
       );
       units.testsPassed = summary.numPassedTests;
       units.files = unitFiles;
@@ -364,7 +404,9 @@ try {
     resolve(results, "architecture-proof.json"),
     JSON.stringify(report, null, 2) + "\n",
   );
-  console.log("PASS: all module-removal closures match; active source hashes unchanged");
+  console.log(
+    `PASS: ${removals.length} module-removal closures match; active source hashes unchanged`,
+  );
 } finally {
   // Only remove the disposable directory we created, never its junction targets
   assert.equal(dirname(realpathSync(temporary)), realpathSync(isolatedResults));

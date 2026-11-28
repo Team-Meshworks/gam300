@@ -45,6 +45,7 @@
       "byteSize": 1952,
       "sha256": "b8ecc4ef7611af4c07a0c0b9eafdb39de080a05098e18f064ac7a26ebb04a28a",
       "category": "Objects",
+      "tags": ["Post-war"],
       "thumbnail": "delivery/thumbnails/test-crate.png",
       "access": "development-only",
       "license": {
@@ -71,6 +72,43 @@
       "reviewNotes": "Bounds read from GLB metadata. Bottom-centre pivot; browser verification pending."
     },
     {
+      "assetId": "trigger-crate-v1",
+      "name": "Trigger Crate",
+      "kind": "model",
+      "mediaType": "model/gltf-binary",
+      "file": "delivery/trigger-crate.glb",
+      "sourceFile": "source/test-crate.blend",
+      "byteSize": 1932,
+      "sha256": "1abd0d5dc612dd87b8e664e79460fc21a1974f769a2958ed39e5c39f237d49cc",
+      "category": "Triggers",
+      "thumbnail": "delivery/thumbnails/trigger-crate.svg",
+      "access": "development-only",
+      "license": {
+        "status": "pending-team-confirmation",
+        "provenance": "Derived from the contributor-created test crate in source/test-crate.blend; redistribution terms not yet selected."
+      },
+      "boundsMeters": {
+        "max": [
+          0.5,
+          1,
+          0.5
+        ],
+        "min": [
+          -0.5,
+          0,
+          -0.5
+        ]
+      },
+      "pivotMeters": [
+        0,
+        0,
+        0
+      ],
+      "placement": "bottom-center",
+      "nonBlocking": true,
+      "reviewNotes": "Invisible, non-blocking crate used as a hotspot anchor for click triggers; fully transparent BLEND material."
+    },
+    {
       "assetId": "sample-snowglobe-v1",
       "name": "Snow globe",
       "kind": "model",
@@ -87,7 +125,7 @@
       "access": "development-only",
       "license": {
         "status": "pending-team-confirmation",
-        "provenance": "Existing teammate-provided snowglobe GLB, preserved unchanged from web/editor/public/models/snowglobe.glb. Licensing implementation belongs to the VThere team."
+        "provenance": "Existing teammate-provided snowglobe GLB, preserved unchanged from web/editor/public/models/snowglobe.glb."
       },
       "reviewNotes": "Original GLB contains animation; editor does not play animations. Preserve existing bottom-center placement and generated thumbnail. Bounds verification remains pending."
     },
@@ -602,6 +640,7 @@
       "byteSize": 780586,
       "sha256": "fc49caa7cbc68c0e00910296fdd2fe950f9f525d0edd0c54805cf86c4b10d4ba",
       "category": "BGM",
+      "tags": ["Japanese Occupation"],
       "thumbnail": "delivery/audio/thumbnails/mysterious-piano.svg",
       "access": "development-only",
       "durationSeconds": 48.0,
@@ -620,6 +659,7 @@
       "byteSize": 624515,
       "sha256": "a6b6248f2711839afe2a7a4988282dcbfadba795d82456940e35f1d33581d135",
       "category": "BGM",
+      "tags": ["Post-war"],
       "thumbnail": "delivery/audio/thumbnails/reflective-piano.svg",
       "access": "development-only",
       "durationSeconds": 38.4,
@@ -638,6 +678,7 @@
       "byteSize": 1297545,
       "sha256": "f7596c6c67ca4ebf6b1307ee8b667c79499f182eda9e217fc8865245b0ee4d44",
       "category": "BGM",
+      "tags": ["Early Singapore"],
       "thumbnail": "delivery/audio/thumbnails/classical-piano.svg",
       "access": "development-only",
       "durationSeconds": 80.0,
@@ -728,6 +769,7 @@
       "byteSize": 2245075,
       "sha256": "aea55bb07b7e5f54bcae7371dbcd40442496cc7693599ec6d1d0151df550d0ce",
       "category": "Ambience",
+      "tags": ["Early Singapore", "Japanese Occupation"],
       "thumbnail": "delivery/audio/thumbnails/wooden-cabin-at-night.svg",
       "access": "development-only",
       "durationSeconds": 138.446,
@@ -746,6 +788,7 @@
       "byteSize": 3457865,
       "sha256": "0602769f6f3c848ced4df8b67e7a63a307b5e282c10e4dc2a8f5ee7837c08bf6",
       "category": "Ambience",
+      "tags": ["Post-war", "Modern Singapore"],
       "thumbnail": "delivery/audio/thumbnails/outdoor-restaurant.svg",
       "access": "development-only",
       "durationSeconds": 212.546,
@@ -764,6 +807,7 @@
       "byteSize": 2442817,
       "sha256": "34cefe0b6430cd7ef260d30410c55965c5d99ed112f6dc273b7a6e2abd063434",
       "category": "Ambience",
+      "tags": ["Modern Singapore"],
       "thumbnail": "delivery/audio/thumbnails/quiet-crowd.svg",
       "access": "development-only",
       "durationSeconds": 150.0,
@@ -782,8 +826,8 @@
       "byteSize": 9184792,
       "sha256": "2f198863038c4aa0a60ebd5bf3bb091f13f77ad99ec9ee5fbdaaacb4c4fce1ea",
       "category": "Furniture",
-      "thumbnail": null,
-      "thumbnailMode": "generated",
+      "tags": ["Modern Singapore"],
+      "thumbnail": "delivery/thumbnails/modern-bench-1.png",
       "placement": "bottom-center",
       "access": "development-only",
       "license": {
@@ -819,8 +863,8 @@
       "byteSize": 6621360,
       "sha256": "66b2c7a9480686520888770f9d8f6076eee29d5375f0e10d676a953316ff7240",
       "category": "Furniture",
-      "thumbnail": null,
-      "thumbnailMode": "generated",
+      "tags": ["Modern Singapore"],
+      "thumbnail": "delivery/thumbnails/modern-bench-2.png",
       "placement": "bottom-center",
       "access": "development-only",
       "license": {
@@ -1368,8 +1412,7 @@
       "byteSize": 93690356,
       "sha256": "11c4fa8b06299c1fc4ce26a25594556d7a3e48ee67aa6d68f986742468f871bf",
       "category": "Architecture",
-      "thumbnail": null,
-      "thumbnailMode": "generated",
+      "thumbnail": "delivery/thumbnails/library-untitled-v1.png",
       "placement": "bottom-center",
       "access": "development-only",
       "license": {

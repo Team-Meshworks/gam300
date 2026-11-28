@@ -6,6 +6,7 @@ import {
   ROOM_TRANSFORM,
 } from "../../shared/project/selection-transform";
 import { createRoomEntrances } from "../../shared/asset-runtime/room-entrances";
+import { createWalkSpace, touchesObject, type WalkProp } from "../../shared/preview/walk-space";
 import { visibleModelBounds, visibleRaycastHit, nearestExhibitHit } from "./visible-model-bounds";
 import { textSurfacePlacement } from "./text-placement";
 import {
@@ -17,15 +18,18 @@ import { fitDisplayedObject } from "./fit-displayed-object";
 import { placementBody } from "./placement-body";
 import {
   resolveObjectPlacement,
+  placementMatrix,
   placementSupport,
   type PlacementBody,
 } from "./placement-constraints";
 import { roomAtPosition } from "./room-at-position";
 import { createDisplayContent } from "./display-content";
 import { createExhibitAppearance } from "./exhibit-appearance";
-import { createPlacementPreview } from "./placement-preview";
-import { createActiveClock } from "./active-clock";
-import { HOTSPOT_SIZE, hotspotAnchor, hotspotWorldSize } from "./hotspot-anchor";
+import { createPlacementModel, createPlacementPreview } from "./placement-preview";
+import { prepareModels } from "./model-preparation";
+import { editorModelCache } from "./editor-model-cache";
+import { createActiveClock } from "../../shared/preview/active-clock";
+import { hotspotAnchor } from "./hotspot-anchor";
 import { moveAttachedObjects } from "../../shared/project/attached-transforms";
 import type {
   ContentComponent,
@@ -43,6 +47,7 @@ import {
   type ModelLease,
 } from "../../shared/asset-runtime/ModelCache";
 import {
+  isNonBlockingAsset,
   isStarterRoomEnvironment,
   isStarterRoomModel,
   isRoomModel as isCatalogueRoomModel,
@@ -51,7 +56,16 @@ import {
   roomFootprint,
   type CatalogueAsset,
 } from "../../shared/asset-runtime/catalogue";
+import { addNonBlockingHitbox } from "../../shared/preview/non-blocking";
 import { HOTSPOT_ASSET_ID } from "../../shared/asset-runtime/hotspot";
+import {
+  HOTSPOT_SIZE,
+  attachHotspotSprite,
+  disposeHotspotSprite,
+  hotspotWorldSize,
+  loadHotspotSprite,
+} from "../../shared/asset-runtime/hotspot-sprite";
+import { lightExhibitionScene, fitRoomFog } from "../../shared/asset-runtime/scene-lighting";
 import type { SceneObject, Vector3Tuple } from "../../shared/project/scene-object";
 import type {
   CameraPose,
@@ -87,11 +101,7 @@ const MOBILE_GIZMO_HIT_RADIUS = 32;
 // Pointer travel under this many pixels still counts as a click while visiting
 const VISITOR_CLICK_TOLERANCE = 6;
 
-// One lazy renderer-module owner per editor page, shared across viewport retries/remounts
-export const editorModelCache = new ModelCache();
-if (import.meta.hot) {
-  import.meta.hot.dispose(() => editorModelCache.invalidate());
-}
+export { editorModelCache };
 
 export type ViewportStatus =
   | "loading"
@@ -123,6 +133,15 @@ const cursors: Record<NavigationTool, string> = {
 
 export interface InitSceneHandle {
   prepareAsset: (id: string) => Promise<boolean>;
+  preloadAsset: (id: string | null) => void;
+  preparePlacement: (id: string) => Promise<boolean>;
+  isPlacementReady: (id: string) => boolean;
+  isRoomPlacementValid: (id: string, position: Vector3Tuple) => boolean;
+  getDropSurface: (
+    clientX: number,
+    clientY: number,
+    outsideGrid?: boolean,
+  ) => Vector3Tuple | undefined;
   update: (
     nextObjects: readonly SceneObject[],
     nextSelectedId: string | null,
@@ -156,9 +175,10 @@ export interface InitSceneHandle {
   ) => boolean;
   pickObjectAt: (clientX: number, clientY: number) => string | undefined;
   getHotspotAnchor: (objectId: string) => Vector3Tuple | undefined;
-  setEditingEnabled: (enabled: boolean) => void;
+  setEditingEnabled: (enabled: boolean, allowInspection?: boolean) => void;
   captureCamera: () => CameraPose;
   showCamera: (pose: CameraPose) => void;
+  visitorTouches: (id: string) => boolean;
   locateObject: (id: string) => void;
   getObjectScreenBounds: (
     id: string,
@@ -177,6 +197,7 @@ export function initScene(
   callbacks: {
     onStatus: (status: ViewportStatus) => void;
     onThumbnail: (id: string, url: string) => void;
+    requestThumbnail?: (id: string) => void;
     onSelect: (id: string | null) => void;
     onTransform: (id: string, transform: Transform) => void;
     onObjectClick: (id: string) => void;
@@ -203,9 +224,7 @@ export function initScene(
   }
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xe9ece7);
-  const fog = new THREE.Fog(0xe9ece7, 35, 70);
-  scene.fog = fog;
+  const { fog, ambient, sun, fill } = lightExhibitionScene(scene);
   const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
   camera.position.set(12, 16, 18);
   camera.lookAt(0, 0, 0);
@@ -231,12 +250,6 @@ export function initScene(
   const modeManager = new ModeManager(camera, orbit, fpsControls);
   const fpsMeter = createFpsMeter(host);
 
-  const ambient = new THREE.AmbientLight(0xffffff, 1.4);
-  const sun = new THREE.DirectionalLight(0xffffff, 2.5);
-  sun.position.set(3, 5, 4);
-  const fill = new THREE.DirectionalLight(0xffffff, 0.8);
-  fill.position.set(-3, 1, -3);
-  scene.add(ambient, sun, fill);
   const grid = new THREE.GridHelper(
     ROOM_GRID_HALF_SIZE * 2,
     ROOM_GRID_HALF_SIZE * 2,
@@ -280,10 +293,22 @@ export function initScene(
   let disposed = false;
   const appearanceRenderer = createExhibitAppearance();
   const models = new Map<string, THREE.Group>();
-  const leases: ModelLease[] = [];
-  const hotspotMaterials = new Set<THREE.SpriteMaterial>();
+  const prepared = new Map<
+    string,
+    {
+      lease: ModelLease;
+      preview: ReturnType<typeof createPlacementModel>;
+      used: boolean;
+      expiry: ReturnType<typeof setTimeout> | undefined;
+    }
+  >();
+  let previewId: string | undefined;
+  let chosenId: string | null = null;
+  const sceneAssetIds = new Set<string>();
+  let hotspotTemplate: THREE.Sprite | undefined;
   const ready = true;
   let editingEnabled = true;
+  let inspectionEnabled = false;
   let objects: readonly SceneObject[] = [];
   let selectedId: string | null = null;
   let projectScene: ProjectScene | null = null;
@@ -297,6 +322,8 @@ export function initScene(
   let environmentId: string | undefined;
   const environmentBounds = new THREE.Box3();
   const instances = new Map<string, THREE.Group>();
+  const touchObjectBox = new THREE.Box3();
+  const touchBodyBox = new THREE.Box3();
   const roomEntrances = createRoomEntrances();
   let selectedIds: readonly string[] = [];
   function findObject(id: string | null) {
@@ -304,14 +331,49 @@ export function initScene(
       ? environmentObject(projectScene as ContentScene)
       : objects.find((object) => object.id === id);
   }
-  function syncRoomEntrances() {
-    roomEntrances.sync([
-      ...(isStarterRoomEnvironment(assets, environmentId) && environment ? [environment] : []),
-      ...objects.flatMap((object) => {
-        const instance = instances.get(object.id);
-        return isStarterRoomModel(assets, object.assetId) && instance ? [instance] : [];
-      }),
-    ]);
+  const roomTransforms = new Map<THREE.Object3D, THREE.Matrix4>();
+  const propTransforms = new Map<THREE.Object3D, THREE.Matrix4>();
+  let walkSpace: ReturnType<typeof createWalkSpace> | undefined;
+  function syncWalkSpace() {
+    const rooms = environment ? [environment] : [];
+    const starterRooms =
+      environment && isStarterRoomEnvironment(assets, environmentId) ? [environment] : [];
+    const props: WalkProp[] = [];
+    for (const object of objects) {
+      const instance = instances.get(object.id);
+      if (!instance?.visible || (object as Partial<ContentObject>).visible === false) continue;
+      if (isNonBlockingAsset(assets, object.assetId)) continue;
+      if (isRoomModel(object.assetId)) {
+        rooms.push(instance);
+        if (isStarterRoomModel(assets, object.assetId)) starterRooms.push(instance);
+      } else {
+        const body = bodyFor(object.id, object.assetId, object.transform);
+        if (body && !body.bounds.isEmpty()) props.push({ root: instance, bounds: body.bounds });
+      }
+    }
+    const roomsChanged = updateWalkTransforms(roomTransforms, rooms);
+    const propsChanged = updateWalkTransforms(
+      propTransforms,
+      props.map(({ root }) => root),
+    );
+    if (!roomsChanged && !propsChanged) return;
+    spatialAudio.setProps(props);
+    if (roomsChanged) {
+      roomEntrances.sync(starterRooms);
+      // Doorway cuts come first so sound passes through the same openings visitors walk through
+      spatialAudio.setRooms(rooms);
+    }
+    if (!rooms.length && !props.length) {
+      walkSpace = undefined;
+    } else if (!roomsChanged && walkSpace) {
+      // Moving an exhibit only changes the prop index, including during a drag.
+      walkSpace.setProps(props);
+      fpsControls.refreshWalkObstacles();
+      return;
+    } else {
+      walkSpace = createWalkSpace(rooms, props);
+    }
+    fpsControls.setWalkSpace(walkSpace);
   }
   const displays = createDisplayContent(assets, render, models);
   const spatialAudio = createSceneAudio(camera, assets, (message) =>
@@ -524,13 +586,7 @@ export function initScene(
         sprite = source.clone();
         hotspotSprites.set(hotspot.id, sprite);
       }
-      if (sprite.parent !== owner) owner.add(sprite);
-      const [x, y, z] = hotspot.position;
-      sprite.position.set(x, y + HOTSPOT_SIZE / 2, z);
-      // Billboards inherit position, but stay round under nonuniform owner scale.
-      const ownerScale = owner.getWorldScale(new THREE.Vector3());
-      const markerSize = hotspotWorldSize(owner);
-      sprite.scale.set(markerSize / Math.abs(ownerScale.x), markerSize / Math.abs(ownerScale.y), 1);
+      attachHotspotSprite(sprite, owner, hotspot.position);
       sprite.visible = editorMode;
     }
     for (const [id, sprite] of hotspotSprites) {
@@ -549,7 +605,7 @@ export function initScene(
     lastFrameTime = now;
     spatialAudio.setVisible(!document.hidden);
     if (document.hidden) displays.pause();
-    else displays.resumeEditing();
+    else displays.resume();
   };
   document.addEventListener("visibilitychange", visibilityChanged);
   const animate = (now: number) => {
@@ -564,7 +620,10 @@ export function initScene(
     // Walking moves a carried object too, not only the mouse
     carry();
     refreshGizmoForWalking();
-    if (modeManager.getState().mode === "visitor") callbacks.onUpdate(elapsed);
+    if (modeManager.getState().mode === "visitor") {
+      callbacks.onUpdate(elapsed);
+      spatialAudio.update(delta);
+    }
     fpsMeter.tick(now);
     render();
   };
@@ -595,7 +654,7 @@ export function initScene(
     orbit.dispose();
     orbit = new OrbitControls(camera, renderer.domElement);
     orbit.enableDamping = true;
-    orbit.enabled = editingEnabled && modeManager.usesOrbit();
+    orbit.enabled = (editingEnabled || inspectionEnabled) && modeManager.usesOrbit();
     applyNavigationTool();
     // The constructor looks at its default target, so reinstall the authored pose afterward
     camera.position.fromArray(pose.position);
@@ -654,6 +713,10 @@ export function initScene(
     objects = nextObjects;
     selectedId = nextSelectedId;
     projectScene = nextScene;
+    sceneAssetIds.clear();
+    if (nextScene?.environmentVisible !== false && nextScene?.environmentAssetId)
+      sceneAssetIds.add(nextScene.environmentAssetId);
+    for (const object of objects) sceneAssetIds.add(object.assetId);
     // A loaded camera resets the view once
     // Selection and placement keep the same camera-pose reference
     const startingCamera = projectScene ? getStartingCamera(projectScene) : null;
@@ -706,10 +769,7 @@ export function initScene(
       environmentBounds.copy(visibleModelBounds(environment));
     }
     // Full-size layouts need the same visible depth as the Starter room's overview.
-    const roomSize = environmentBounds.getSize(new THREE.Vector3());
-    const viewScale = Math.max(1, roomSize.x / 10, roomSize.z / 10);
-    fog.near = 35 * viewScale;
-    fog.far = 70 * viewScale;
+    const viewScale = fitRoomFog(fog, environmentBounds);
     const far = 100 * viewScale;
     if (camera.far !== far) {
       camera.far = far;
@@ -738,8 +798,11 @@ export function initScene(
         let instance = instances.get(object.id);
         if (instance === undefined) {
           instance = new THREE.Group();
+          instance.name = object.id;
           // Clone nodes for independent transforms; cache leases own geometry/materials/textures
-          instance.add(model.clone(true));
+          const cloned = model.clone(true);
+          if (isNonBlockingAsset(assets, object.assetId)) addNonBlockingHitbox(cloned);
+          instance.add(cloned);
           instances.set(object.id, instance);
           instanceAssets.set(object.id, object.assetId);
           scene.add(instance);
@@ -754,7 +817,7 @@ export function initScene(
         const content = instance.children.find((child) => !(child instanceof THREE.Sprite));
         bounds.set(object.id, visibleModelBounds(content === undefined ? instance : content));
       }
-      syncRoomEntrances();
+      syncWalkSpace();
       displays.sync(objects, instances);
       spatialAudio.sync(objects, instances);
       syncHotspots();
@@ -769,6 +832,7 @@ export function initScene(
     if (nextEnvironmentId) void prepareAsset(nextEnvironmentId);
     for (const object of objects) void prepareAsset(object.assetId);
     if (projectScene?.hotspots?.length) void prepareAsset(HOTSPOT_ASSET_ID);
+    updateModelOwnership();
   }
 
   function getSelectionBounds(): THREE.Box3 | undefined {
@@ -844,6 +908,7 @@ export function initScene(
   function collisionBodies(): PlacementBody[] {
     const result = objects.flatMap((object) => {
       if ((object as Partial<ContentObject>).visible === false) return [];
+      if (isNonBlockingAsset(assets, object.assetId)) return [];
       const body = bodyFor(object.id, object.assetId, object.transform);
       return body ? [body] : [];
     });
@@ -982,23 +1047,22 @@ export function initScene(
     const body = bodyFor("new-placement", assetId, transform);
     if (!body) return;
     const bodies = collisionBodies();
-    if (!body.room && bodies.some((entry) => entry.room) && !getRoomAtPosition(position)) return;
-    return resolveObjectPlacement(body, transform, bodies, "release");
+    if (body.room) return resolveObjectPlacement(body, transform, bodies, "release");
+    if (bodies.some((entry) => entry.room) && !getRoomAtPosition(position, bodies)) return;
+    const [x, y, z] = position;
+    const seated: Transform = { ...transform, position: [x, y - body.bounds.min.y, z] };
+    return resolveObjectPlacement({ ...body, transform: seated }, seated, bodies, "release", y);
   }
 
-  function getRoomAtPosition(position: Vector3Tuple): string | null {
+  function getRoomAtPosition(position: Vector3Tuple, bodies = collisionBodies()): string | null {
     return roomAtPosition(
       position,
-      collisionBodies()
+      bodies
         .filter((body) => body.room)
         .map((body) => ({
           id: body.id,
           bounds: body.room!,
-          transform: new THREE.Matrix4().compose(
-            new THREE.Vector3(...body.transform.position),
-            new THREE.Quaternion(...body.transform.rotation),
-            new THREE.Vector3(...body.transform.scale),
-          ),
+          transform: placementMatrix(body.transform),
         })),
     );
   }
@@ -1024,34 +1088,42 @@ export function initScene(
     return roomId === projectScene?.id ? null : roomId;
   }
 
-  function getDropPosition(
+  function getDropSurface(
     clientX: number,
     clientY: number,
     outsideGrid = false,
-    assetId?: string,
+    useSurfaces = !outsideGrid,
   ): Vector3Tuple | undefined {
     if (!ready || !editingEnabled || modeManager.getState().mode !== "editor") {
       return;
     }
     const ray = screenRay(clientX, clientY);
     let point = ray.intersectPlane(ground, new THREE.Vector3());
-    if (assetId && !outsideGrid) {
+    if (useSurfaces && !outsideGrid) {
+      const bodies = collisionBodies();
       const surfaces: THREE.Object3D[] = [];
-      for (const body of collisionBodies()) {
+      let floor: THREE.Vector3 | undefined;
+      for (const body of bodies) {
         const instance = body.id === projectScene?.id ? environment : instances.get(body.id);
         if (!instance) continue;
         if (body.display) surfaces.push(instance);
-        else if (body.room)
-          instance.traverse((node) => {
-            if (node instanceof THREE.Mesh && node.name === "floor") surfaces.push(node);
-          });
+        else if (body.floorAtTransform) {
+          const hit = body.floorAtTransform(placementMatrix(body.transform)).intersect(ray);
+          if (
+            hit &&
+            (!floor || hit.distanceToSquared(ray.origin) < floor.distanceToSquared(ray.origin))
+          )
+            floor = hit;
+        }
       }
       const hit = new THREE.Raycaster(ray.origin, ray.direction)
         .intersectObjects(surfaces, true)
         .find(visibleRaycastHit);
-      if (hit) {
+      if (floor && (!hit || ray.origin.distanceTo(floor) < hit.distance)) {
+        point = floor;
+      } else if (hit) {
         point = hit.point.clone();
-        const stand = collisionBodies().find((body) => {
+        const stand = bodies.find((body) => {
           if (!body.display) return false;
           const instance = instances.get(body.id);
           for (let node: THREE.Object3D | null = hit.object; node; node = node.parent)
@@ -1064,6 +1136,8 @@ export function initScene(
           point.y = stand.display.top;
           instance.localToWorld(point);
         }
+      } else if (point && getRoomAtPosition(point.toArray(), bodies)) {
+        return;
       }
     }
     if (
@@ -1078,8 +1152,19 @@ export function initScene(
     ) {
       return;
     }
-    const position: Vector3Tuple = [point.x, point.y, point.z];
-    return assetId && !outsideGrid ? resolvePlacement(assetId, position)?.position : position;
+    return [point.x, point.y, point.z];
+  }
+
+  function getDropPosition(
+    clientX: number,
+    clientY: number,
+    outsideGrid = false,
+    assetId?: string,
+  ) {
+    const position = getDropSurface(clientX, clientY, outsideGrid, !!assetId);
+    return assetId && position && !outsideGrid
+      ? resolvePlacement(assetId, position)?.position
+      : position;
   }
 
   function showDropPosition(position: Vector3Tuple | undefined) {
@@ -1141,7 +1226,7 @@ export function initScene(
         bounds.set(object.id, visibleModelBounds(child));
       }
     }
-    syncRoomEntrances();
+    syncWalkSpace();
     syncHotspots();
     const box = visibleModelBounds(instance);
     bounds.set(id, box);
@@ -1268,7 +1353,9 @@ export function initScene(
     if (object === undefined || instance === undefined) return;
     const aim = aimPoint(event);
     const ray = screenRay(aim.x, aim.y);
-    const hit = new THREE.Raycaster(ray.origin, ray.direction).intersectObject(instance, true)[0];
+    const raycaster = new THREE.Raycaster(ray.origin, ray.direction);
+    raycaster.camera = camera;
+    const hit = raycaster.intersectObject(instance, true)[0];
     if (hit === undefined) return;
     const finger = event.pointerType === "touch" ? aim : undefined;
     beginDrag(event, {
@@ -1816,7 +1903,7 @@ export function initScene(
     cancelTouchGesture();
     cancelWheelEdit();
     // Cancellation must not re-enable orbit controls while visiting or walking
-    orbit.enabled = modeManager.usesOrbit() && editingEnabled;
+    orbit.enabled = modeManager.usesOrbit() && (editingEnabled || inspectionEnabled);
     applyNavigationTool();
     selection.visible = mode === "editor" && getSelectionBounds() !== undefined;
     // Markers are authoring aids; visitors interact with the objects themselves.
@@ -1845,8 +1932,18 @@ export function initScene(
     if (disposed) return;
     const asset = assets.find((asset) => asset.id === id);
     if (!asset) throw new Error("Missing model: " + id);
-    await loadAsset(asset);
-    if (!disposed)
+    try {
+      await loadAsset(asset);
+    } catch (error) {
+      releaseModel(id);
+      throw error;
+    }
+    if (
+      !disposed &&
+      (id === environmentId ||
+        objects.some((object) => object.assetId === id) ||
+        (id === HOTSPOT_ASSET_ID && projectScene?.hotspots?.length))
+    )
       update(objects, selectedId, projectScene, appliedLoadGeneration ?? 0, selectedIds);
   }, loadingChanged);
   function prepareAsset(id: string): Promise<boolean> {
@@ -1856,26 +1953,42 @@ export function initScene(
       return Promise.resolve(true);
     return modelLoads.request(id);
   }
+
+  function releaseModel(id: string) {
+    const owner = prepared.get(id);
+    if (!owner) return;
+    clearTimeout(owner.expiry);
+    prepared.delete(id);
+    models.delete(id);
+    placementShapes.delete(id);
+    modelLoads.forget(id);
+    owner.preview.dispose();
+    owner.lease.release();
+  }
+
+  function updateModelOwnership() {
+    if (disposed) return;
+    for (const [id, owner] of prepared) {
+      if (!models.has(id)) continue; // Preparation still owns the lease
+      if (sceneAssetIds.has(id) || id === previewId || id === chosenId) {
+        clearTimeout(owner.expiry);
+        owner.expiry = undefined;
+        owner.used = true;
+      } else if (owner.expiry === undefined) {
+        // Hand a just-dropped model to the document before releasing the preview.
+        // Direct prepareAsset callers can consume a prepared model in a later task.
+        owner.expiry = setTimeout(() => releaseModel(id), owner.used ? 0 : 30_000);
+      }
+    }
+  }
   async function loadAsset(asset: CatalogueAsset) {
     if (asset.id === HOTSPOT_ASSET_ID) {
-      const texture = await new THREE.TextureLoader().loadAsync(asset.url);
+      const sprite = await loadHotspotSprite();
       if (disposed || controller.signal.aborted) {
-        texture.dispose();
+        disposeHotspotSprite(sprite);
         return;
       }
-      texture.colorSpace = THREE.SRGBColorSpace;
-      const material = new THREE.SpriteMaterial({
-        map: texture,
-        transparent: true,
-        // Editor annotations stay readable even through the owner's geometry.
-        depthTest: false,
-        depthWrite: false,
-      });
-      hotspotMaterials.add(material);
-      const sprite = new THREE.Sprite(material);
-      sprite.renderOrder = 1000;
-      sprite.scale.setScalar(HOTSPOT_SIZE);
-      sprite.position.y = HOTSPOT_SIZE / 2;
+      hotspotTemplate = sprite;
       const model = new THREE.Group();
       model.add(sprite);
       models.set(asset.id, model);
@@ -1886,9 +1999,19 @@ export function initScene(
       lease.release();
       return;
     }
-    leases.push(lease);
     const { model } = lease.value;
-    if (asset.thumbnail === null && lease.value.thumbnail === undefined) {
+    // Retain the translucent variants so clearing a ghost does not evict its shader programs
+    const preview = createPlacementModel(model);
+    prepared.set(asset.id, { lease, preview, used: false, expiry: undefined });
+    await prepareModels(renderer, [model, preview.model], camera, scene, controller.signal);
+    if (disposed) return;
+    if (
+      asset.thumbnail === null &&
+      lease.value.thumbnail === undefined &&
+      callbacks.requestThumbnail
+    ) {
+      callbacks.requestThumbnail(asset.id);
+    } else if (asset.thumbnail === null && lease.value.thumbnail === undefined) {
       const box = new THREE.Box3().setFromObject(model);
       const size = box.getSize(new THREE.Vector3());
       const center = box.getCenter(new THREE.Vector3());
@@ -1902,24 +2025,31 @@ export function initScene(
           : new THREE.Vector3(0, size.y * 0.1, distance);
       thumbnailCamera.position.copy(center).add(offset);
       thumbnailCamera.lookAt(center);
-      renderer.setPixelRatio(1);
-      renderer.setSize(320, 320, false);
-      renderer.setClearColor(0, 0);
-      renderer.render(thumbnailScene, thumbnailCamera);
-      lease.value.thumbnail = renderer.domElement.toDataURL("image/png");
-      renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-      resize();
+      // Thumbnails have no scene fog, so their program differs from the live viewport
+      await renderer.compileAsync(thumbnailScene, thumbnailCamera);
+      if (disposed) return;
+      // Another viewport may finish the shared thumbnail while these shaders compile
+      if (lease.value.thumbnail === undefined) {
+        renderer.setPixelRatio(1);
+        renderer.setSize(320, 320, false);
+        renderer.setClearColor(0, 0);
+        renderer.render(thumbnailScene, thumbnailCamera);
+        lease.value.thumbnail = renderer.domElement.toDataURL("image/png");
+        renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+        resize();
+      }
     }
     if (asset.thumbnail === null && lease.value.thumbnail !== undefined) {
       callbacks.onThumbnail(asset.id, lease.value.thumbnail);
     }
     // Preserve exported units and pivots for manifest assets
     models.set(asset.id, model);
+    updateModelOwnership();
   }
   // Defer until the caller has supplied the recovered scene; an empty project downloads no models.
   queueMicrotask(loadingChanged);
 
-  const placementPreview = createPlacementPreview(scene, models);
+  const placementPreview = createPlacementPreview(scene, models, (id) => prepared.get(id)?.preview);
   const textPreview = createDisplayContent(assets, render, models);
   let textPreviewRoot: THREE.Group | undefined;
   let hiddenText: THREE.Object3D | undefined;
@@ -1995,9 +2125,97 @@ export function initScene(
     return placement;
   }
 
+  function placementModelId(id: string | undefined) {
+    const asset = assets.find((entry) => entry.id === id);
+    if (projectScene?.environmentAssetId && asset?.kind === "environment")
+      return roomCompanion(callbacks.selectableAssets ?? assets, asset)?.id;
+    return id;
+  }
+
+  function preparePlacement(id: string) {
+    const modelId = placementModelId(id);
+    return modelId ? prepareAsset(modelId) : Promise.resolve(false);
+  }
+
+  function placementAt(
+    id: string | undefined,
+    position: Vector3Tuple | undefined,
+    ownerId?: string,
+  ) {
+    // Whole layouts replace the environment at its current frame, not at the drop cursor.
+    const layout =
+      !projectScene?.environmentAssetId &&
+      assets.some((asset) => asset.id === id && asset.kind === "environment") &&
+      !isStarterRoomEnvironment(assets, id);
+    if (layout && position) position = projectScene?.environmentTransform?.position ?? [0, 0, 0];
+    id = placementModelId(id);
+    if (!id || !models.has(id)) return;
+    const room = isStarterRoomEnvironment(assets, id) || isRoomModel(id);
+    const rotation = isRoomModel(id)
+      ? roomLayoutTransform(objects, projectScene, isRoomModel)?.rotation
+      : layout
+        ? projectScene?.environmentTransform?.rotation
+        : undefined;
+    const requestedFits =
+      position !== undefined && (!room || roomFitsGrid(position, rotation, footprint(id)));
+    if (isRoomModel(id) && position && requestedFits)
+      position =
+        snapRoomPlacement(
+          position,
+          objects,
+          projectScene?.environmentVisible !== false ? projectScene?.environmentAssetId : undefined,
+          roomLayoutTransform(objects, projectScene, isRoomModel),
+          isRoomModel,
+          footprint,
+          id,
+        ) ?? undefined;
+    let scale = 1;
+    if (id === HOTSPOT_ASSET_ID && position !== undefined) {
+      const target = ownerId ?? selectedId;
+      const owner = target === null ? undefined : instanceFor(target);
+      const anchor = target === null ? undefined : getHotspotAnchor(target);
+      position = undefined;
+      if (owner && anchor) {
+        const world = owner.localToWorld(
+          new THREE.Vector3(anchor[0], anchor[1] + HOTSPOT_SIZE / 2, anchor[2]),
+        );
+        scale = hotspotWorldSize(owner.getWorldScale(new THREE.Vector3())) / HOTSPOT_SIZE;
+        world.y -= (HOTSPOT_SIZE / 2) * scale;
+        position = world.toArray() as Vector3Tuple;
+      }
+    }
+    if (position && !room && id !== HOTSPOT_ASSET_ID) {
+      position = resolvePlacement(id, position)?.position;
+    }
+    if (position && room && projectScene) {
+      const transform: Transform = {
+        position,
+        rotation: rotation ?? [0, 0, 0, 1],
+        scale: [1, 1, 1],
+      };
+      const body = bodyFor("new-placement", id, transform);
+      if (!body || !resolveObjectPlacement(body, transform, collisionBodies(), "release"))
+        position = undefined;
+    }
+    const valid =
+      position !== undefined &&
+      (!room || (requestedFits && roomFitsGrid(position, rotation, footprint(id))));
+    return { id, position, scale, rotation, valid };
+  }
+
   return {
     update,
     prepareAsset,
+    preloadAsset(id) {
+      chosenId = id;
+      updateModelOwnership();
+      if (!disposed && (!id || assets.some((asset) => asset.id === id && asset.kind === "model")))
+        void modelLoads.preload(id);
+    },
+    preparePlacement,
+    isPlacementReady: (id) => models.has(placementModelId(id) ?? ""),
+    isRoomPlacementValid: (id, position) => placementAt(id, position)?.valid ?? false,
+    getDropSurface,
     showTextPlacement,
     clearTextPlacement,
     getDropPosition,
@@ -2026,99 +2244,39 @@ export function initScene(
     getPlacementParent,
     showDropPosition,
     showPlacementPreview(id, position, ownerId) {
-      // Whole layouts replace the environment at its current frame, not at the drop cursor.
-      const layout =
-        !projectScene?.environmentAssetId &&
-        assets.some((asset) => asset.id === id && asset.kind === "environment") &&
-        !isStarterRoomEnvironment(assets, id);
-      if (layout && position) position = projectScene?.environmentTransform?.position ?? [0, 0, 0];
-      if (
-        projectScene?.environmentAssetId &&
-        assets.some((asset) => asset.id === id && asset.kind === "environment")
-      ) {
-        const companion = roomCompanion(
-          callbacks.selectableAssets ?? assets,
-          assets.find((asset) => asset.id === id),
-        );
-        if (!companion) {
-          placementPreview.show(undefined, undefined);
-          render();
-          return false;
-        }
-        id = companion.id;
+      const nextId = placementModelId(id);
+      if (previewId !== nextId) {
+        previewId = nextId;
+        updateModelOwnership();
       }
-      if (id && !models.has(id)) {
-        void prepareAsset(id);
+      const preview = placementAt(id, position, ownerId);
+      if (!preview) {
+        placementPreview.clear();
+        if (id && position) void preparePlacement(id);
         return false;
       }
-      const room = isStarterRoomEnvironment(assets, id) || (!!id && isRoomModel(id));
-      const rotation =
-        id && isRoomModel(id)
-          ? roomLayoutTransform(objects, projectScene, isRoomModel)?.rotation
-          : layout
-            ? projectScene?.environmentTransform?.rotation
-            : undefined;
-      const requestedFits =
-        position !== undefined && (!room || roomFitsGrid(position, rotation, footprint(id!)));
-      if (id && isRoomModel(id) && position && requestedFits)
-        position =
-          snapRoomPlacement(
-            position,
-            objects,
-            projectScene?.environmentVisible !== false
-              ? projectScene?.environmentAssetId
-              : undefined,
-            roomLayoutTransform(objects, projectScene, isRoomModel),
-            isRoomModel,
-            footprint,
-            id,
-          ) ?? undefined;
-      let scale = 1;
-      if (id === HOTSPOT_ASSET_ID && position !== undefined) {
-        const target = ownerId ?? selectedId;
-        const owner = target === null ? undefined : instanceFor(target);
-        const anchor = target === null ? undefined : getHotspotAnchor(target);
-        position = undefined;
-        if (owner && anchor) {
-          const world = owner.localToWorld(
-            new THREE.Vector3(anchor[0], anchor[1] + HOTSPOT_SIZE / 2, anchor[2]),
-          );
-          scale = hotspotWorldSize(owner) / HOTSPOT_SIZE;
-          world.y -= (HOTSPOT_SIZE / 2) * scale;
-          position = world.toArray() as Vector3Tuple;
-        }
-      }
-      if (id && position && !room && id !== HOTSPOT_ASSET_ID) {
-        position = resolvePlacement(id, position)?.position;
-      }
-      if (id && position && room && projectScene) {
-        const transform: Transform = {
-          position,
-          rotation: rotation ?? [0, 0, 0, 1],
-          scale: [1, 1, 1],
-        };
-        const body = bodyFor("new-placement", id, transform);
-        if (!body || !resolveObjectPlacement(body, transform, collisionBodies(), "release"))
-          position = undefined;
-      }
-      const valid =
-        position !== undefined &&
-        (!room || (requestedFits && roomFitsGrid(position, rotation, footprint(id!))));
-      placementPreview.show(id, position, scale, rotation, valid);
-      render();
-      return valid;
+      placementPreview.show(
+        preview.id,
+        preview.position,
+        preview.scale,
+        preview.rotation,
+        preview.valid,
+      );
+      return preview.valid;
     },
     pickObjectAt,
     getHotspotAnchor,
-    setEditingEnabled(enabled) {
+    setEditingEnabled(enabled, allowInspection = false) {
       editingEnabled = enabled;
+      inspectionEnabled = allowInspection;
       if (!enabled) {
         cancelDrag();
         cancelTouchGesture();
         cancelWheelEdit();
         showDropPosition(undefined);
       }
-      orbit.enabled = enabled && modeManager.usesOrbit() && touchGesture === undefined;
+      orbit.enabled =
+        (enabled || allowInspection) && modeManager.usesOrbit() && touchGesture === undefined;
     },
     captureCamera: () => ({
       position: camera.position.toArray() as [number, number, number],
@@ -2126,6 +2284,14 @@ export function initScene(
       fovDegrees: camera.fov,
     }),
     showCamera,
+    visitorTouches: (id) => {
+      if (isNonBlockingAsset(assets, instanceAssets.get(id))) return false;
+      const instance = instanceFor(id);
+      return (
+        instance !== undefined &&
+        touchesObject(instance, camera.position, touchObjectBox, touchBodyBox)
+      );
+    },
     getObjectScreenBounds(id) {
       const box = getObjectBounds(id);
       if (!box || box.isEmpty()) return null;
@@ -2225,15 +2391,8 @@ export function initScene(
       placementShapes.clear();
       lastValidTransforms.clear();
       disposeModels(scene);
-      for (const material of hotspotMaterials) {
-        material.map?.dispose();
-        material.dispose();
-      }
-      hotspotMaterials.clear();
-      for (const lease of leases) {
-        lease.release();
-      }
-      leases.length = 0;
+      if (hotspotTemplate) disposeHotspotSprite(hotspotTemplate);
+      for (const id of prepared.keys()) releaseModel(id);
       renderer.dispose();
       renderer.forceContextLoss();
       renderer.domElement.remove();
@@ -2277,6 +2436,21 @@ function createFpsMeter(host: HTMLDivElement): FpsMeter & { dispose(): void } {
       el.remove();
     },
   };
+}
+
+function updateWalkTransforms(
+  previous: Map<THREE.Object3D, THREE.Matrix4>,
+  roots: readonly THREE.Object3D[],
+) {
+  for (const root of roots) root.updateWorldMatrix(true, false);
+  if (
+    previous.size === roots.length &&
+    roots.every((root) => previous.get(root)?.equals(root.matrixWorld))
+  )
+    return false;
+  previous.clear();
+  for (const root of roots) previous.set(root, root.matrixWorld.clone());
+  return true;
 }
 
 function applyTransform(instance: THREE.Object3D, transform: Transform) {

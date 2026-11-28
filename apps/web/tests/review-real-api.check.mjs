@@ -1,3 +1,7 @@
+import {
+  workspaceFixture as reviewFixture,
+  reviewFixturePlugins,
+} from "./review-fixture-server.mjs";
 import assert from "node:assert/strict";
 import { launchBrowser } from "./browser-security.mjs";
 import { createServer } from "vite";
@@ -8,7 +12,12 @@ const unavailable = process.env.SPATIA_REVIEW_UNAVAILABLE === "true";
 assert.ok(
   projectId && classId && process.env.SPATIA_REVIEW_STUDENT && process.env.SPATIA_REVIEW_EDUCATOR,
 );
-const server = await createServer({ server: { port: 0, strictPort: false }, logLevel: "silent" });
+const server = await createServer({
+  plugins: reviewFixturePlugins,
+  cacheDir: "test-results/vite-review-real-api",
+  server: { port: 0, strictPort: false },
+  logLevel: "silent",
+});
 let browser;
 try {
   await server.listen();
@@ -28,9 +37,9 @@ try {
     await page.getByLabel("Username", { exact: true }).fill(userName);
     await page.getByLabel("Password", { exact: true }).fill("Synthetic-long-password1!");
     await page.getByRole("button", { name: "Log in", exact: true }).click();
-    await page.getByRole("heading", { name: /You.re signed in/ }).waitFor();
+    await page.waitForURL("**/home");
     if (!review) return page;
-    await page.goto(origin + "/review");
+    await page.goto(origin + reviewFixture);
     await page.getByLabel("Class", { exact: true }).selectOption(classId);
     await page.getByLabel("Assignment", { exact: true }).selectOption({ label: "Assignment" });
     await page.locator("#review-student").selectOption(projectId);
@@ -56,13 +65,16 @@ try {
     await teacher.goto(
       origin +
         "/home?" +
-        new URLSearchParams({ classId, assignmentId, studentId, reviewProjectId: projectId }),
+        new URLSearchParams({
+          classId,
+          assignmentId,
+          studentId,
+          reviewProjectId: projectId,
+        }),
     );
     const dialog = teacher.getByRole("dialog", { name: "Review submission" });
     await dialog.getByLabel("Your review").fill("Add a map to the draft.");
     await dialog.getByRole("button", { name: "Save review", exact: true }).click();
-    await dialog.getByText("Add a map to the draft.", { exact: true }).waitFor();
-    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
     await dialog.waitFor({ state: "detached" });
     await student.goto(origin + "/home");
     await student.locator(`#student-project-${projectId}`).click();
@@ -80,7 +92,7 @@ try {
       .getByRole("region", { name: "Reviews" })
       .getByText("Add a map to the draft.")
       .waitFor();
-    await student.goto(origin + "/review");
+    await student.goto(origin + reviewFixture);
     await student.getByLabel("Class", { exact: true }).selectOption(classId);
     await student.getByLabel("Assignment", { exact: true }).selectOption({ label: "Assignment" });
     await student.locator("#review-student").selectOption(projectId);
@@ -133,7 +145,9 @@ try {
     });
   // Both complete and unavailable assets use the dashboard review route
   await teacher.goto(homeReviewUrl);
-  const publication = teacher.getByRole("dialog", { name: "Review submission" });
+  const publication = teacher.getByRole("dialog", {
+    name: "Review submission",
+  });
   let publicationWrites = 0;
   teacher.on("request", (request) => {
     if (
@@ -143,11 +157,10 @@ try {
       publicationWrites++;
   });
   await publication.getByLabel("Your review").fill("The saved exhibition is ready.");
-  await publication.getByRole("button", { name: "Approve", exact: true }).click();
+  await publication.getByRole("button", { name: "Approve to publish", exact: true }).click();
   await publication
-    .getByText("Approval saved. The student can now publish the approved revision.", {
-      exact: true,
-    })
+    .locator(".sp-review-subtitle")
+    .filter({ hasText: / · Approved$/ })
     .waitFor();
   assert.equal(publicationWrites, 0, "Approval alone must not request a publication");
   const approved = await teacher.evaluate(
@@ -157,22 +170,41 @@ try {
   );
   assert.equal(approved.latestDecision.outcome, "approved");
   assert.equal(approved.latestDecision.feedback, "The saved exhibition is ready.");
-  assert.equal(await publication.getByRole("button", { name: "Approve and publish" }).count(), 0);
   // The student owns the separate publication decision after teacher approval
-  await student.goto(origin + `/publish?projectId=${projectId}`);
-  await student.getByRole("heading", { name: "Publish project", exact: true }).waitFor();
+  await student.goto(origin + "/home");
+  await student.locator(`#student-project-${projectId}`).click();
+  const details = student.getByRole("dialog", { name: "Project details", exact: true });
+  await details.getByRole("button", { name: "Publish", exact: true }).click();
+  const publishing = student.getByRole("dialog", { name: "Ready to publish your project?" });
+  const publish = publishing.getByRole("button", { name: "Publish Project", exact: true });
   if (unavailable) {
-    await student.getByText(/assets are (?:not available|unavailable) for publication/).waitFor();
+    await publishing
+      .getByText(/assets are (?:not available|unavailable) for publication/)
+      .waitFor();
+    assert.equal(await publish.isDisabled(), true);
   } else {
-    await student
-      .getByRole("combobox", { name: "Who can open this publication" })
-      .selectOption("Unlisted");
-    await student.getByRole("checkbox", { name: /confirm.*saved revision/i }).check();
-    await student.getByRole("button", { name: "Publish", exact: true }).click();
-    await student.getByRole("textbox", { name: "Publication link" }).waitFor();
+    const response = student.waitForResponse(
+      (r) =>
+        r.request().method() === "POST" &&
+        new URL(r.url()).pathname === `/api/v1/projects/${projectId}/publications`,
+    );
+    await publish.click();
+    const committed = await response;
+    assert.equal(committed.status(), 201);
+    const intent = committed.request().postDataJSON();
+    assert.equal(intent.intent.audience, "Unlisted");
+    await student.waitForURL(origin + "/home?tab=published");
+    const preview = student
+      .locator(`article[aria-labelledby="title-${projectId}"]`)
+      .getByRole("link", { name: "Preview", exact: true });
+    await preview.waitFor();
+    assert.equal(
+      new URL(await preview.getAttribute("href")).pathname,
+      `/p/${intent.publicationId}`,
+    );
   }
   assert.equal(publicationWrites, 0, "The educator never requests publication");
-  await student.goto(origin + "/review");
+  await student.goto(origin + reviewFixture);
   await student.getByLabel("Class", { exact: true }).selectOption(classId);
   await student.getByLabel("Assignment", { exact: true }).selectOption({ label: "Assignment" });
   await student.locator("#review-student").selectOption(projectId);
@@ -191,7 +223,10 @@ try {
     const token = await (await fetch("/api/v1/auth/csrf")).json();
     const response = await fetch("/api/v1/projects/" + id, {
       method: "PUT",
-      headers: { "Content-Type": "application/json", "X-CSRF-TOKEN": token.requestToken },
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-TOKEN": token.requestToken,
+      },
       body: JSON.stringify({
         expectedRevision: saved.revision,
         clientMutationId: crypto.randomUUID(),
@@ -203,7 +238,9 @@ try {
   assert.equal(saveStatus, 200);
   await student.getByRole("button", { name: "Refresh status", exact: true }).click();
   await student
-    .getByText("Historical submission — not approval of the current revision", { exact: true })
+    .getByText("Historical submission — not approval of the current revision", {
+      exact: true,
+    })
     .waitFor();
   await student
     .getByRole("region", { name: "Submitted content" })
@@ -226,12 +263,14 @@ try {
     "Approval is retained for both asset scenarios",
   );
   await teacher.goto(homeReviewUrl);
-  const historicalReview = teacher.getByRole("dialog", { name: "Review submission" });
-  await historicalReview
-    .getByText("Approval requires permission and a current submission ready for review.")
-    .waitFor();
+  const historicalReview = teacher.getByRole("dialog", {
+    name: "Review submission",
+  });
+  await historicalReview.waitFor();
   assert.equal(
-    await historicalReview.getByRole("button", { name: "Approve", exact: true }).isDisabled(),
+    await historicalReview
+      .getByRole("button", { name: "Approve to publish", exact: true })
+      .isDisabled(),
     true,
   );
   const stale = await teacher.evaluate(async (id) => {
@@ -239,7 +278,10 @@ try {
     const token = await (await fetch("/api/v1/auth/csrf")).json();
     const response = await fetch(`/api/v1/projects/${id}/publications`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-CSRF-TOKEN": token.requestToken },
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-TOKEN": token.requestToken,
+      },
       body: JSON.stringify({
         publicationId: crypto.randomUUID(),
         confirmedRevision: saved.revision - 1,

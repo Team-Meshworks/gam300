@@ -1,25 +1,18 @@
-@import "@fontsource/inter/latin-400.css";
-@import "@fontsource/inter/latin-500.css";
-@import "@fontsource/inter/latin-600.css";
-@import "@fontsource/inter/latin-700.css";
-
 .sp-account-header {
   --header-ink: var(--sp-ink, #292723);
-  --header-control: var(--sp-soft, #f7f5f2);
+  --header-control: var(--sp-soft);
+  --header-account-size: 32px;
   box-sizing: border-box;
-  width: 100%;
-  max-width: 1440px;
+  width: min(1280px, calc(100% - 2 * clamp(20px, 5.56vw, 80px)));
   height: 100px;
   margin: auto;
-  padding: 0 80px;
+  padding: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 24px;
   color: var(--header-ink);
-  font:
-    400 13px/1.5 Inter,
-    sans-serif;
+  font: 400 13px/1.5 var(--sp-font);
 }
 .sp-account-header .sp-header-brand {
   display: inline-flex;
@@ -28,8 +21,22 @@
   gap: 12px;
   color: inherit;
   font-size: 18px;
-  font-weight: 700;
+  font-weight: 400;
   text-decoration: none;
+}
+.sp-header-wordmark {
+  position: relative;
+  top: -2px;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+}
+.sp-header-name {
+  position: relative;
+  top: -1px;
+}
+.sp-account-header:not([data-role="Administrator"]) .sp-header-logout > .sp-button-label {
+  position: relative;
+  top: -2px;
 }
 .sp-header-mark {
   display: grid;
@@ -40,18 +47,24 @@
   background: #292723;
   color: #fff;
 }
+.sp-header-mark svg {
+  display: block;
+  width: 22px;
+  height: 22px;
+}
 .sp-header-account {
   display: flex;
   align-items: center;
-  gap: 14px;
+  gap: 18px;
   min-width: 0;
+  font-weight: 500;
 }
 .sp-header-account .sp-avatar {
   display: inline-grid;
   place-items: center;
   flex: none;
-  width: 32px;
-  height: 32px;
+  width: var(--header-account-size);
+  height: var(--header-account-size);
   border-radius: 50%;
   background: #ede4d8;
   color: #77604b;
@@ -59,27 +72,37 @@
   font-weight: 600;
 }
 .sp-header-name {
+  font-size: 13px;
+  line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.sp-account-header .sp-header-logout {
+.sp-account-header .sp-header-account .sp-header-logout {
   box-sizing: border-box;
   flex: none;
-  height: 44px;
-  min-height: 0;
-  padding: 0 28px;
-  border: 1px solid var(--sp-border, #e7e2dc);
-  border-radius: 20px;
+  height: var(--header-account-size);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--header-account-size);
+  width: auto;
+  padding-inline: 14px;
+  border: 0;
+  border-radius: 8px;
   background: var(--header-control);
   color: inherit;
-  font: inherit;
-  font-weight: 600;
+  font: 600 13px/1.25 var(--sp-font);
   white-space: nowrap;
   cursor: pointer;
 }
-.sp-account-header .sp-header-logout:hover:not(:disabled) {
-  filter: brightness(0.94);
+.sp-account-header .sp-header-account .sp-header-logout:hover:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--header-control),
+    var(--sp-hover-dark) var(--sp-hover-strength)
+  );
+  filter: none;
 }
 .sp-account-header :is(:disabled, [aria-disabled="true"]) {
   opacity: 0.52;
@@ -89,61 +112,20 @@
   outline: 3px solid var(--sp-focus, #85582f);
   outline-offset: 4px;
 }
-.sp-account-header:is([data-role="Creator"], [data-role="Educator"]) {
-  width: min(1280px, calc(100% - 2 * clamp(20px, 5.56vw, 80px)));
-  padding: 0;
-}
-.sp-account-header[data-role="Educator"] .sp-header-account {
-  gap: 18px;
-  font-weight: 500;
-}
-.sp-account-header[data-role="Educator"] .sp-header-logout {
-  width: 88px;
-  height: 40px;
-  padding: 0;
-  border: 0;
-  border-radius: 8px;
-}
-.sp-account-header[data-role="Creator"] {
-  --header-control: var(--control, #f0ede8);
-  height: 104px;
-  font-size: 14px;
-}
-.sp-account-header[data-role="Creator"] .sp-header-account {
-  gap: 24px;
-}
-.sp-account-header[data-role="Creator"] .sp-header-name {
-  margin-left: -14px;
-}
-.sp-account-header[data-role="Creator"] .sp-avatar {
-  width: 36px;
-  height: 36px;
-  background: var(--header-control);
-  color: var(--words, #3d3133);
-  font-size: 15px;
-  font-weight: 700;
-}
-.sp-account-header[data-role="Creator"] .sp-header-logout {
-  width: 94px;
-  height: 36px;
-  padding: 0;
-  border: 0;
-  color: var(--words, #3d3133);
-}
 @media (min-width: 1440px) {
-  .sp-account-header:is([data-role="Creator"], [data-role="Educator"]) {
+  .sp-account-header {
     position: relative;
     left: 3px;
   }
 }
-@media (max-width: 1100px) {
-  .sp-account-header {
-    padding: 0 32px;
+@media (min-width: 601px) {
+  .sp-shell:has(.admin-greeting, .admin-home-session-loading) > .sp-account-header {
+    padding-top: 30px;
+    left: 0;
   }
 }
 @media (max-width: 600px) {
-  .sp-account-header,
-  .sp-account-header:is([data-role="Creator"], [data-role="Educator"]) {
+  .sp-account-header {
     width: calc(100% - 32px);
     height: 76px;
     padding: 0;
@@ -153,22 +135,11 @@
     gap: 7px;
     font-size: 16px;
   }
-  .sp-account-header[data-role] .sp-header-account,
   .sp-header-account {
     gap: 8px;
   }
-  .sp-account-header[data-role="Creator"] .sp-header-name {
-    margin-left: 0;
-  }
-  .sp-account-header .sp-header-logout,
-  .sp-account-header:is([data-role="Creator"], [data-role="Educator"]) .sp-header-logout {
+  .sp-account-header .sp-header-account .sp-header-logout {
     width: 68px;
     padding: 0;
   }
-}
-
-.sp-account-header[data-role="Administrator"] .sp-avatar {
-  width: 44px;
-  height: 44px;
-  font-size: 13px;
 }

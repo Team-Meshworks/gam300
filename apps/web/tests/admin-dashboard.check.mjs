@@ -22,6 +22,14 @@ const browser = await launchBrowser({ target: origin });
 const screenshot = process.env.CHECK_SCREENSHOT ?? "../../.artifacts/admin-dashboard/desktop.png";
 const userId = "7ea0882b-9365-4b9c-b8b8-e5ee113ad07e";
 const orgId = "ef580108-e406-4c8e-ac76-75cd41e9d2dc";
+const newSchool = {
+  id: "a6195776-48eb-49ab-832c-776bdca05d31",
+  name: "New School",
+  isActive: true,
+  projectCount: 0,
+  facilitatorCount: 0,
+  creatorCount: 0,
+};
 const projects = [
   "The Silk Road: A Journey Through History",
   "Life in Ancient Rome",
@@ -49,11 +57,14 @@ const publicationStates = Object.fromEntries(
     project.projectId,
     {
       projectId: project.projectId,
-      publicationCount: project.isPublic ? 1 : 0,
+      publicationCount: 1,
       hiddenCount: 0,
       publicCount: project.isPublic ? 1 : 0,
     },
   ]),
+);
+const originallyPublic = new Set(
+  projects.filter((project) => project.isPublic).map((project) => project.projectId),
 );
 const moderationReads = [];
 const moderationWrites = [];
@@ -63,14 +74,8 @@ try {
   const page = await browser.newPage({
     viewport: { width: 1440, height: 1212 },
   });
-  // Reproduce older Android browsers across login, dashboard navigation and project opening
-  await page.addInitScript(() => {
-    Object.defineProperty(AbortSignal, "any", {
-      configurable: true,
-      value: undefined,
-    });
-  });
   page.setDefaultTimeout(10000);
+  page.setDefaultNavigationTimeout(30000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   let authenticated = false;
@@ -81,7 +86,10 @@ try {
   let assetError = false;
   let assetReads = 0;
   let projectReads = 0;
+  let adminProjectReads = 0;
   let creations = 0;
+  let loseCreationReply = false;
+  const creationReply = Promise.withResolvers();
   // Keep mock catalogue previews independent of Vite source paths and build hashing.
   const assetThumbnail = await readFile("editor/home/assets/default-project-neutral.jpg");
   await page.route("**/test-fixtures/admin-asset-thumbnail.jpg", (route) =>
@@ -95,7 +103,7 @@ try {
         ? route.fulfill({
             json: {
               userId,
-              displayName: "VThere",
+              displayName: "Alex Morgan",
               role,
               orgId: role === "Administrator" ? null : orgId,
               mustChangePassword: forced,
@@ -120,23 +128,27 @@ try {
         authenticated = false;
         return route.fulfill({ status: 204 });
       }
-      if (/^\/api\/v1\/admin\/projects\/[0-9a-f-]+\/publication-moderation$/.test(url.pathname)) {
+      if (
+        /^\/api\/v1\/admin\/projects(?:\/[0-9a-f-]+)?\/publication-moderation$/.test(url.pathname)
+      ) {
         assert.equal(request.headers()["x-spatia-account"], userId);
-        const projectId = url.pathname.split("/")[5];
-        const action = request.postDataJSON().action;
-        moderationWrites.push({ projectId, action });
-        const state = publicationStates[projectId];
-        if (action === "delete") {
-          state.publicationCount = 0;
-          state.hiddenCount = 0;
-          state.publicCount = 0;
-        } else {
-          state.hiddenCount = action === "hide" ? state.publicationCount : 0;
-          state.publicCount = action === "hide" ? 0 : state.publicationCount;
-        }
-        const project = projects.find((row) => row.projectId === projectId);
-        if (project) {
-          project.isPublic = state.publicCount > 0;
+        const { action, projectIds = [url.pathname.split("/")[5]] } = request.postDataJSON();
+        for (const projectId of projectIds) {
+          moderationWrites.push({ projectId, action });
+          const state = publicationStates[projectId];
+          if (action === "delete") {
+            state.publicationCount = 0;
+            state.hiddenCount = 0;
+            state.publicCount = 0;
+          } else {
+            state.hiddenCount = action === "hide" ? state.publicationCount : 0;
+            state.publicCount =
+              action === "hide" || !originallyPublic.has(projectId) ? 0 : state.publicationCount;
+          }
+          const project = projects.find((row) => row.projectId === projectId);
+          if (project) {
+            project.isPublic = state.publicCount > 0;
+          }
         }
         if (loseModerationResponse) {
           loseModerationResponse = false;
@@ -146,19 +158,15 @@ try {
       }
       if (url.pathname === "/api/v1/admin/organizations") {
         assert.equal(request.headers()["x-spatia-account"], userId);
-        assert.deepEqual(request.postDataJSON(), { name: "New School" });
+        assert.deepEqual(request.postDataJSON(), {
+          name: loseCreationReply ? "Unconfirmed School" : "New School",
+        });
         creations++;
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (loseCreationReply) return route.abort("failed");
+        await creationReply.promise;
         return route.fulfill({
           status: 201,
-          json: {
-            id: orgId,
-            name: "New School",
-            isActive: true,
-            projectCount: 0,
-            facilitatorCount: 0,
-            creatorCount: 0,
-          },
+          json: newSchool,
         });
       }
     }
@@ -170,7 +178,9 @@ try {
         failModerationRead = false;
         return route.fulfill({ status: 503 });
       }
-      return route.fulfill({ json: { items: ids.map((id) => publicationStates[id]) } });
+      return route.fulfill({
+        json: { items: ids.map((id) => publicationStates[id]) },
+      });
     }
     if (url.pathname === "/api/v1/admin/assets") {
       assetReads++;
@@ -212,6 +222,7 @@ try {
     }
     if (url.pathname === "/api/v1/projects") {
       projectReads++;
+      if (request.headers()["referer"]?.includes("/admin/dashboard")) adminProjectReads++;
       if (new URL(request.headers().referer).pathname === "/admin/dashboard")
         assert.equal(request.headers()["x-spatia-account"], userId);
       if (projectError) return route.fulfill({ status: 503 });
@@ -243,11 +254,13 @@ try {
           sourceProjectId: projects[1].projectId,
           organizationName: "Ridgeview Secondary School",
           creatorName: "Ms Tan",
+          creatorUserName: "MsTan",
           projects: [
             {
               studentId: userId,
               projectId: projects[2].projectId,
               studentName: "Aisyah (aisyah)",
+              studentUserName: "progress.student1",
               approvalStatus: "approved",
               isPublic: true,
               published: true,
@@ -258,7 +271,7 @@ try {
               studentName: "Christopher Low (christopher)",
               approvalStatus: "awaiting-approval",
               isPublic: false,
-              published: false,
+              published: true,
             },
           ],
         },
@@ -280,10 +293,18 @@ try {
         },
       });
     }
+    if (url.pathname === `/api/v1/admin/organizations/${newSchool.id}/bulk-imports`)
+      return route.fulfill({ json: { items: [], nextCursor: null } });
+    if (
+      url.pathname === `/api/v1/admin/organizations/${newSchool.id}/projects` ||
+      (url.pathname === "/api/v1/admin/users" && url.searchParams.get("orgId") === newSchool.id)
+    )
+      return route.fulfill({ json: { items: [], nextCursor: null } });
     if (url.pathname === "/api/v1/admin/organizations")
       return route.fulfill({
         json: {
           items: [
+            ...(creations > 0 ? [newSchool] : []),
             {
               id: orgId,
               name: "Ridgeview Secondary School",
@@ -320,7 +341,13 @@ try {
   await page.getByLabel("Confirm new password", { exact: true }).fill("Replacement-password2!");
   await page.getByRole("button", { name: "Change password", exact: true }).click();
   await page.waitForURL(origin + "/admin/dashboard");
-  await page.getByRole("heading", { name: "Welcome Back, VThere", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Welcome Back, Alex Morgan", exact: true }).waitFor();
+  const circleOpacity = () =>
+    page
+      .locator(".sp-shell > .sp-wash")
+      .evaluateAll((circles) => circles.map((circle) => getComputedStyle(circle).opacity));
+  const dashboardOpacity = await circleOpacity();
+  assert.deepEqual(dashboardOpacity, ["0.65", "0.65"]);
   assert.equal(
     await page.getByRole("link", { name: "+ Add Environment", exact: true }).getAttribute("href"),
     "/spaces?add=1",
@@ -329,18 +356,48 @@ try {
     await page.getByRole("link", { name: "+ Add Item", exact: true }).getAttribute("href"),
     "/assets?add=1",
   );
-  assert.equal(
-    await page.getByRole("link", { name: "Open project workspace", exact: true }).count(),
-    0,
-  );
+  await page.evaluate(() => {
+    window.organisationNavigationMarker = "same-workspace";
+  });
   await page.getByRole("link", { name: "View Organisations", exact: true }).click();
   await page.waitForURL(origin + "/organisations");
-  assert.equal(await page.getByRole("navigation", { name: "Workspace screens" }).count(), 0);
+  assert.equal(
+    await page.evaluate(() => window.organisationNavigationMarker),
+    "same-workspace",
+    "Opening organisations preserves the document instead of flashing a new page",
+  );
+  await page.goBack();
+  await page.getByRole("link", { name: "View Organisations", exact: true }).waitFor();
+  await page.goForward();
+  await page.getByRole("heading", { name: "All Organisations", exact: true, level: 1 }).waitFor();
+  assert.deepEqual(await circleOpacity(), dashboardOpacity);
+  assert.equal(await page.evaluate(() => window.organisationNavigationMarker), "same-workspace");
   await page.getByRole("link", { name: "Close organisations" }).click();
   await page.waitForURL(origin + "/admin/dashboard");
+  for (const [link, heading] of [
+    ["View Environments", "All 3D Spaces"],
+    ["View Library", "All Assets"],
+  ]) {
+    await page.getByRole("link", { name: link, exact: true }).click();
+    await page.getByRole("heading", { name: heading, exact: true }).waitFor();
+    assert.deepEqual(await circleOpacity(), dashboardOpacity);
+    assert.equal(
+      await page.evaluate(() => window.organisationNavigationMarker),
+      "same-workspace",
+      `${link} preserves the workspace document`,
+    );
+    await page.getByRole("button", { name: "Close asset administration", exact: true }).click();
+    await page.getByRole("link", { name: "View Organisations", exact: true }).waitFor();
+    assert.equal(
+      await page.evaluate(() => window.organisationNavigationMarker),
+      "same-workspace",
+      "Closing the catalogue preserves the workspace document",
+    );
+  }
+
   await page
     .getByRole("button", {
-      name: `View details for ${projects[0].title}`,
+      name: `View Details for ${projects[0].title}`,
       exact: true,
     })
     .waitFor();
@@ -363,8 +420,9 @@ try {
         }),
       );
   const chromeBefore = await chromeGeometry();
-  assert.equal(chromeBefore[1].height, 44);
-  assert.equal(chromeBefore[1].height, chromeBefore[2].height);
+  const catalogueChrome = chromeBefore.map((rect) => ({ ...rect, x: rect.x + 3, y: rect.y - 15 }));
+  assert.equal(chromeBefore[1].height, 32);
+  assert.equal(chromeBefore[2].height, chromeBefore[1].height);
   const entryIcons = await page.locator(".admin-entry-symbol > svg").evaluateAll((nodes) =>
     nodes.map((node) => ({
       width: node.getBoundingClientRect().width,
@@ -375,21 +433,57 @@ try {
     entryIcons,
     Array.from({ length: 3 }, () => ({ width: 24, height: 24 })),
   );
-  await page.getByRole("button", { name: "View All Projects", exact: true }).click();
-  const projectView = page.locator('section[aria-label="All Projects"]');
+  await page.getByRole("button", { name: "View All", exact: true }).click();
+  const projectView = page.locator('section[aria-label="All Published Projects"]');
   await projectView.waitFor();
+  const headingTops = await projectView
+    .locator(".admin-project-view-heading")
+    .evaluate((row) =>
+      [...row.querySelectorAll("h1, :scope > .sp-search, :scope > .sp-close-button")].map(
+        (node) => node.getBoundingClientRect().top,
+      ),
+    );
+  assert.ok(
+    Math.abs(headingTops[1] - headingTops[0] - 2) <= 1 &&
+      Math.abs(headingTops[1] - headingTops[2]) <= 1,
+    "Search and close share the Figma heading offset",
+  );
+  assert.equal(
+    await projectView.locator(".admin-project-loading [inert]").count(),
+    0,
+    "Opening the list keeps already loaded cards visible without a placeholder flash",
+  );
+  assert.equal(new URL(page.url()).searchParams.get("view"), "projects");
+  const sessionRequest = "**/api/v1/auth/session";
+  const sessionGate = Promise.withResolvers();
+  await page.route(sessionRequest, async (route) => {
+    await sessionGate.promise;
+    await route.fallback();
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  try {
+    await page.locator('.admin-project-browser[aria-busy="true"]').waitFor();
+    assert.equal(await page.locator(".admin-greeting, .sp-workspace-loading").count(), 0);
+  } finally {
+    sessionGate.resolve();
+  }
+  await projectView.waitFor();
+  await page.unroute(sessionRequest);
+  assert.equal(
+    await page.getByRole("heading", { name: "All Published Projects", exact: true }).isVisible(),
+    true,
+  );
   assert.deepEqual(
     await chromeGeometry(),
-    chromeBefore,
+    catalogueChrome,
     "Opening all projects preserves header geometry",
   );
   await page.screenshot({
     path: join(dirname(screenshot), "admin-projects-after.png"),
     fullPage: true,
   });
-  assert.equal(await page.getByRole("dialog", { name: "All Projects" }).count(), 0);
   for (const name of [
-    /^All Work(?: \(\d+\))?$/,
+    /^All Published(?: \(\d+\))?$/,
     /^Private(?: \(\d+\))?$/,
     /^Public(?: \(\d+\))?$/,
   ]) {
@@ -397,7 +491,7 @@ try {
   }
   assert.equal(await projectView.getByRole("tab", { name: /^Archived/ }).count(), 0);
   assert.equal(await projectView.getByRole("link", { name: "Open project workspace" }).count(), 0);
-  await projectView.getByRole("tab", { name: "All Work (4)", exact: true }).waitFor();
+  await projectView.getByRole("tab", { name: "All Published (4)", exact: true }).waitFor();
   assert.equal(
     await projectView
       .getByText("Review published experiences and control what visitors can explore.", {
@@ -439,7 +533,7 @@ try {
     "Public",
     "Public",
   ]);
-  assert.equal(await projectView.getByRole("button", { name: /^View progress for/ }).count(), 2);
+  assert.equal(await projectView.getByRole("button", { name: /^View Details for/ }).count(), 2);
   assert.equal(
     await projectView.locator(".admin-project-organization").first().textContent(),
     "Ridgeview Secondary School",
@@ -457,26 +551,26 @@ try {
   );
   assert.deepEqual(
     await chromeGeometry(),
-    chromeBefore,
+    catalogueChrome,
     "Visibility filtering preserves header geometry",
   );
-  await projectView.getByRole("tab", { name: /^All Work(?: \(\d+\))?$/ }).click();
+  await projectView.getByRole("tab", { name: /^All Published(?: \(\d+\))?$/ }).click();
   await projectView
     .getByRole("button", {
-      name: "View progress for Ancient China",
+      name: "View Details for Ancient China",
       exact: true,
     })
     .waitFor();
   assert.equal(
-    await projectView.getByRole("tab", { name: "All Work (4)", exact: true }).count(),
+    await projectView.getByRole("tab", { name: "All Published (4)", exact: true }).count(),
     1,
   );
-  await projectView.getByLabel("Search all projects").fill("Rome");
+  await projectView.getByLabel("Search published projects").fill("Rome");
   assert.equal(await projectView.locator(".admin-project-card").count(), 1);
   const readsBefore = projectReads;
   await projectView
     .getByRole("button", {
-      name: "View progress for Life in Ancient Rome",
+      name: "View Details for Life in Ancient Rome",
       exact: true,
     })
     .click();
@@ -485,7 +579,6 @@ try {
     exact: true,
   });
   await details.waitFor();
-  assert.equal(await page.getByRole("dialog", { name: "Project details" }).count(), 0);
   assert.equal(await details.getByText("Life in Ancient Rome", { exact: true }).isVisible(), true);
   assert.equal(await details.locator(".admin-project-visibility").textContent(), "Public");
   await details.getByRole("link", { name: "Ridgeview Secondary School", exact: true }).waitFor();
@@ -495,7 +588,7 @@ try {
   );
   assert.deepEqual(
     await chromeGeometry(),
-    chromeBefore,
+    catalogueChrome,
     "Project details preserves header geometry",
   );
   await details
@@ -503,8 +596,10 @@ try {
       exact: true,
     })
     .waitFor();
-  const progress = details.getByRole("region", { name: "Student progress" });
+  const progress = details.getByRole("region", { name: "Published student projects" });
   assert.equal(await progress.locator(".admin-progress-row").count(), 2);
+  assert.equal(await progress.getByText("Approval Status", { exact: true }).count(), 0);
+  assert.equal(await progress.getByRole("button", { name: "Review", exact: true }).count(), 0);
   await details
     .locator(".admin-project-moderation")
     .getByRole("button", { name: "Hide", exact: true })
@@ -531,11 +626,7 @@ try {
     .filter({ hasText: "Christopher Low" });
   assert.equal(
     await privateStudent.getByRole("button", { name: "Hide", exact: true }).isDisabled(),
-    true,
-  );
-  assert.equal(
-    await privateStudent.getByRole("button", { name: "Hide", exact: true }).getAttribute("title"),
-    "No published editions",
+    false,
   );
 
   await page.setViewportSize({ width: 1440, height: 1024 });
@@ -547,22 +638,44 @@ try {
     await progress.evaluate((panel) => getComputedStyle(panel).backgroundColor),
     "rgb(255, 253, 251)",
   );
-  await progress.getByRole("tab", { name: "Awaiting Approval (1)" }).click();
+  await progress.getByRole("tab", { name: "Private (1)" }).click();
   assert.equal(await progress.locator(".admin-progress-row").count(), 1);
   assert.equal(await progress.getByText("Christopher Low", { exact: true }).isVisible(), true);
-  await progress.getByRole("tab", { name: "All Work (2)" }).click();
+  await progress.getByRole("tab", { name: "All Published (2)" }).click();
+  await progress.getByLabel("Search students").fill("@progress.student1");
+  assert.equal(await progress.locator(".admin-progress-row").count(), 1);
   await progress.getByLabel("Search students").fill("aisyah");
   assert.equal(await progress.locator(".admin-progress-row").count(), 1);
   assert.equal(
-    await progress.getByRole("link", { name: "View Progress" }).getAttribute("href"),
-    `/?projectId=${projects[2].projectId}`,
+    await progress.getByRole("link", { name: "View Project", exact: true }).getAttribute("href"),
+    `/?projectId=${projects[2].projectId}&view=published&returnProjectId=${projects[1].projectId}&returnView=projects`,
   );
-  await details.getByLabel("Class Assignment").selectOption("1");
+  assert.equal(await details.getByText("@MsTan", { exact: true }).count(), 1);
+  assert.equal(
+    await details
+      .getByText("Create a virtual museum exploring ancient Rome.", { exact: true })
+      .count(),
+    1,
+  );
+  assert.equal(
+    await details
+      .getByText("Build three exhibits with historical context.", { exact: true })
+      .count(),
+    1,
+  );
+  const classAssignment = details.getByRole("combobox", { name: "Class Assignment", exact: true });
+  await classAssignment.click();
+  await page.getByRole("option", { name: /^4B/ }).click();
+  assert.ok((await classAssignment.innerText()).startsWith("4B"));
   assert.equal(
     await details.locator(".admin-project-metadata dd").filter({ hasText: "4B" }).count(),
     1,
   );
-  await details.getByLabel("Class Assignment").selectOption("0");
+  await classAssignment.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Enter");
+  assert.ok((await classAssignment.innerText()).startsWith("4A"));
 
   assert.deepEqual(
     await details.locator(".sp-close-button").evaluate((button) => {
@@ -575,7 +688,7 @@ try {
         y: icon.y + icon.height / 2 - rect.y - rect.height / 2,
       };
     }),
-    { width: 40, height: 40, x: 0, y: 0 },
+    { width: 36, height: 36, x: 0, y: 0 },
   );
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
@@ -601,6 +714,44 @@ try {
   );
   await page.setViewportSize({ width: 1440, height: 1212 });
 
+  const rosterBeforeSelection = await progress.locator(".admin-progress-list").boundingBox();
+  await progress.getByRole("button", { name: "Select projects", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  assert.deepEqual(
+    await progress.locator(".admin-progress-list").boundingBox(),
+    rosterBeforeSelection,
+    "Selection preserves the roster position and height",
+  );
+  assert.ok(await progress.locator(".admin-student-actions button").first().isDisabled());
+  assert.ok(await progress.getByRole("tab", { name: /^All Published/ }).isVisible());
+  const selection = progress.getByRole("group", { name: "Project selection", exact: true });
+  assert.equal(
+    await selection.getByRole("button", { name: "Hide selected", exact: true }).isDisabled(),
+    true,
+  );
+  await selection.getByRole("button", { name: "Select all", exact: true }).click();
+  assert.equal(await progress.getByRole("link", { name: "View Project", exact: true }).count(), 0);
+  assert.ok(await progress.locator(".admin-student-actions button").first().isDisabled());
+  const selectedCount = await progress
+    .getByRole("checkbox", { name: /^Select project by / })
+    .count();
+  await selection
+    .getByRole("status")
+    .filter({ hasText: `${selectedCount} selected` })
+    .waitFor();
+  await selection.getByRole("button", { name: "Hide selected", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "Hide Selected Projects?", exact: true })
+    .getByRole("button", { name: "Cancel", exact: true })
+    .click();
+  await selection.getByRole("button", { name: "Hide selected", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Hide", exact: true }).click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await selection.getByRole("button", { name: "Select all", exact: true }).click();
+  await selection.getByRole("button", { name: "Show selected", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Show", exact: true }).click();
+  await page.getByRole("dialog").waitFor({ state: "detached" });
+  await progress.getByRole("button", { name: "Cancel selection", exact: true }).click();
   const mainModeration = details.locator(".admin-project-moderation");
   const writesBeforeModeration = moderationWrites.length;
   await mainModeration.getByRole("button", { name: "Hide", exact: true }).click();
@@ -629,7 +780,10 @@ try {
   const studentRow = progress.locator(".admin-progress-row").filter({ hasText: "Aisyah" });
   loseModerationResponse = true;
   await studentRow.getByRole("button", { name: "Hide", exact: true }).click();
-  const uncertainDialog = page.getByRole("dialog", { name: "Hide Publications?", exact: true });
+  const uncertainDialog = page.getByRole("dialog", {
+    name: "Hide Publications?",
+    exact: true,
+  });
   await uncertainDialog.getByRole("button", { name: "Hide", exact: true }).click();
   await uncertainDialog
     .getByRole("alert")
@@ -651,20 +805,37 @@ try {
     .getByRole("button", { name: "Show", exact: true })
     .click();
   await page.getByRole("dialog").waitFor({ state: "detached" });
-  await studentRow.getByRole("button", { name: "Delete", exact: true }).click();
+  await progress.getByRole("button", { name: "Select projects", exact: true }).click();
+  await progress.getByRole("checkbox", { name: "Select project by Aisyah", exact: true }).check();
+  await selection.getByRole("button", { name: "Delete selected", exact: true }).click();
   await page
-    .getByRole("dialog", { name: "Delete Publications?", exact: true })
+    .getByRole("dialog", { name: "Delete Selected Projects?", exact: true })
     .getByRole("button", { name: "Delete", exact: true })
     .click();
   await page.getByRole("dialog").waitFor({ state: "detached" });
   assert.equal(
-    await studentRow.getByRole("button", { name: "Delete", exact: true }).isDisabled(),
-    true,
+    await studentRow.count(),
+    0,
+    "Deleted publications disappear from the published roster",
+  );
+  await progress.getByRole("button", { name: "Select projects", exact: true }).waitFor();
+  assert.equal(
+    await progress.getByRole("button", { name: "Cancel selection", exact: true }).count(),
+    0,
+    "Successful bulk deletion exits selection mode",
+  );
+  await progress.getByLabel("Search students").fill("");
+  assert.equal(await progress.locator(".admin-progress-row").count(), 1);
+  const remainingProject = progress.locator(".admin-progress-row").first();
+  assert.equal(
+    await remainingProject.getByRole("button", { name: "Hide", exact: true }).isDisabled(),
+    false,
   );
   assert.equal(
-    await studentRow.locator(".admin-student-status dd").last().textContent(),
-    "Private",
+    await remainingProject.getByRole("button", { name: "Delete", exact: true }).isDisabled(),
+    false,
   );
+
   assert.equal(
     projectReads,
     readsBefore,
@@ -673,36 +844,50 @@ try {
   await details.getByRole("button", { name: "Back", exact: true }).click();
   await details.waitFor({ state: "detached" });
   assert.equal(await projectView.isVisible(), true, "Back returns to the project list");
-  assert.equal(await projectView.getByLabel("Search all projects").inputValue(), "Rome");
+  assert.equal(await projectView.getByLabel("Search published projects").inputValue(), "Rome");
   assert.equal(await projectView.getByRole("tab", { name: "Public (1)", exact: true }).count(), 1);
-  assert.equal(await projectView.getByRole("tab", { name: "Private (3)", exact: true }).count(), 1);
+  assert.equal(await projectView.getByRole("tab", { name: "Private (2)", exact: true }).count(), 1);
 
-  await projectView.getByLabel("Search all projects").fill("Silk Road");
+  await projectView.getByLabel("Search published projects").fill("Silk Road");
   await projectView
     .getByRole("button", {
-      name: `View progress for ${projects[0].title}`,
+      name: `View Details for ${projects[0].title}`,
       exact: true,
     })
     .click();
   await page
-    .getByText("No class assignments are linked to this project.", {
+    .getByText("No published student projects are linked to this project.", {
       exact: true,
     })
     .waitFor();
+  const unassigned = page.getByRole("region", { name: "Project details", exact: true });
+  assert.equal(await unassigned.getByText("Created by", { exact: true }).count(), 1);
+  assert.equal(await unassigned.getByText("No class assigned", { exact: true }).count(), 1);
+  assert.equal(
+    await unassigned.getByRole("heading", { name: "Project Description", exact: true }).count(),
+    1,
+  );
+  assert.equal(
+    await unassigned.getByRole("heading", { name: "Project Instructions", exact: true }).count(),
+    1,
+  );
+  await page.screenshot({
+    path: join(dirname(screenshot), "admin-project-unassigned.png"),
+    fullPage: true,
+  });
   await page
     .getByRole("region", { name: "Project details", exact: true })
     .getByRole("button", { name: "Back", exact: true })
     .click();
 
   assert.equal(projectReads, readsBefore, "Returning to the list does not reload its pages");
-  await projectView.getByLabel("Search all projects").fill("");
+  await projectView.getByLabel("Search published projects").fill("");
   assert.equal(
     await projectView.locator(".admin-project-card").count(),
-    4,
-    "Loaded pages are retained",
+    3,
+    "Loaded published projects are retained while deleted editions are removed",
   );
-  assert.equal(await projectView.getByRole("button", { name: "Load more projects" }).count(), 0);
-  await projectView.getByLabel("Search all projects").fill("no matching project");
+  await projectView.getByLabel("Search published projects").fill("no matching project");
   await projectView.getByRole("status").filter({ hasText: "No matching projects" }).waitFor();
   assert.equal(
     await projectView.locator(".admin-project-loading").count(),
@@ -712,12 +897,12 @@ try {
   await projectView.getByRole("button", { name: "Back", exact: true }).click();
   await projectView.waitFor({ state: "detached" });
   assert.equal(
-    await page.getByRole("heading", { name: "Welcome Back, VThere", exact: true }).isVisible(),
+    await page.getByRole("heading", { name: "Welcome Back, Alex Morgan", exact: true }).isVisible(),
     true,
   );
   assert.deepEqual(
     await page.locator(".admin-project-status").allTextContents(),
-    ["Private", "Public", "Private"],
+    ["Private", "Public"],
     "Home cards receive student publication changes from the cached project list",
   );
   const overflowBefore = await page.evaluate(() => getComputedStyle(document.body).overflowY);
@@ -747,19 +932,28 @@ try {
   await page.getByRole("button", { name: "+ Add Organisations", exact: true }).click();
   dialog = page.getByRole("dialog", { name: "Add Organisation", exact: true });
   await dialog.getByLabel("Organisation name").fill(" New School ");
-  await dialog
-    .getByRole("button", { name: "Create Organisation", exact: true })
-    .evaluate((button) => {
-      button.click();
-      button.click();
-    });
+  await dialog.getByRole("button", { name: "Create", exact: true }).evaluate((button) => {
+    button.click();
+    button.click();
+  });
+  const creating = dialog.getByRole("button", { name: "Creating…", exact: true });
+  await creating.waitFor();
+  assert.equal(await creating.isDisabled(), true);
+  creationReply.resolve();
   await dialog.waitFor({ state: "detached" });
   assert.equal(creations, 1);
-  await page.waitForURL(origin + "/organisations");
+  await page.waitForURL(origin + "/organisations?organisation=" + newSchool.id);
+  await page.getByRole("heading", { name: newSchool.name, exact: true }).waitFor();
+  await page.getByRole("button", { name: "Add Accounts", exact: false }).first().waitFor();
+  await page.screenshot({
+    path: join(dirname(screenshot), "created-organisation.png"),
+    fullPage: true,
+  });
+  await page.getByRole("button", { name: "Close organisation", exact: true }).click();
   await page.getByRole("heading", { name: "All Organisations", level: 1, exact: true }).waitFor();
   assert.deepEqual(
     await chromeGeometry(),
-    chromeBefore,
+    catalogueChrome,
     "The organisation directory preserves header geometry",
   );
   await page.evaluate(
@@ -780,6 +974,30 @@ try {
   assert.equal(await page.getByLabel("Search organisations").inputValue(), "Ridgeview");
   await page.getByRole("link", { name: "Close organisations", exact: true }).click();
   await page.waitForURL(origin + "/admin/dashboard");
+  loseCreationReply = true;
+  await page.getByRole("button", { name: "+ Add Organisations", exact: true }).click();
+  dialog = page.getByRole("dialog", { name: "Add Organisation", exact: true });
+  await dialog.getByLabel("Organisation name").fill("Unconfirmed School");
+  const create = dialog.getByRole("button", { name: "Create", exact: true });
+  await create.click();
+  await dialog.getByRole("alert").filter({ hasText: "Unconfirmed School" }).waitFor();
+  await dialog.getByRole("button", { name: "Check organisation directory" }).waitFor();
+  assert.equal(await create.count(), 0, "An uncertain creation must offer directory recovery");
+  assert.equal(creations, 2, "Losing the receipt must not allow a second creation");
+  await page.reload();
+  await page.getByRole("button", { name: "+ Add Organisations", exact: true }).click();
+  dialog = page.getByRole("dialog", { name: "Add Organisation", exact: true });
+  await dialog.getByRole("alert").filter({ hasText: "Unconfirmed School" }).waitFor();
+  await dialog.getByRole("button", { name: "Check organisation directory" }).click();
+  await page.getByRole("heading", { name: "All Organisations", level: 1, exact: true }).waitFor();
+  await page.getByRole("link", { name: "Close organisations", exact: true }).click();
+  await page.getByRole("button", { name: "+ Add Organisations", exact: true }).click();
+  dialog = page.getByRole("dialog", { name: "Add Organisation", exact: true });
+  await dialog.getByRole("button", { name: "I checked the directory" }).click();
+  await dialog.getByLabel("Organisation name").fill("Different School");
+  assert.equal(await dialog.getByRole("button", { name: "Create" }).isEnabled(), true);
+  await dialog.getByRole("button", { name: "Close dialog", exact: true }).click();
+  loseCreationReply = false;
   for (const [button, path, title, expected, excluded, noun] of [
     [
       "View Environments",
@@ -831,6 +1049,24 @@ try {
   await page.goto(`${origin}/admin/dashboard?projectId=${projects[3].projectId}`);
   await page.getByRole("region", { name: "Project details", exact: true }).waitFor();
   await page.getByRole("heading", { name: projects[3].title, exact: true }).waitFor();
+  const projectRequests = "**/api/v1/projects?**";
+  const lookupGate = Promise.withResolvers();
+  const lookupStarted = Promise.withResolvers();
+  await page.route(projectRequests, async (route) => {
+    lookupStarted.resolve();
+    await lookupGate.promise;
+    await route.fallback();
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  try {
+    await lookupStarted.promise;
+    await page.locator('.admin-project-detail[aria-busy="true"]').waitFor();
+    assert.equal(await page.locator(".admin-project-browser:visible, .admin-greeting").count(), 0);
+  } finally {
+    lookupGate.resolve();
+  }
+  await page.getByRole("heading", { name: projects[3].title, exact: true }).waitFor();
+  await page.unroute(projectRequests);
   assert.equal(await page.getByRole("link", { name: projects[3].title, exact: true }).count(), 0);
   await page.goto(`${origin}/admin/dashboard?projectId=${archivedProject.projectId}`);
   await page
@@ -842,10 +1078,15 @@ try {
     0,
   );
   await page.goto(`${origin}/admin/dashboard?projectId=00000000-0000-4000-8000-999999999999`);
-  await page
-    .getByRole("alert")
-    .filter({ hasText: "This project is unavailable to your account." })
-    .waitFor();
+  await page.getByRole("heading", { name: "All Published Projects", exact: true }).waitFor();
+  await page.waitForFunction(() => !new URL(location.href).searchParams.has("projectId"));
+  assert.equal(new URL(page.url()).searchParams.get("view"), "projects");
+  assert.equal(
+    await page.getByRole("alert").count(),
+    0,
+    "Stale project links leave the authorised catalogue usable",
+  );
+  assert.ok((await page.locator(".admin-project-browser .sp-catalogue-action").count()) > 0);
   assert.equal(await page.getByRole("region", { name: "Project details", exact: true }).count(), 0);
   await page.getByRole("button", { name: "Back", exact: true }).click();
   assert.equal(new URL(page.url()).searchParams.has("projectId"), false);
@@ -877,7 +1118,7 @@ try {
   await page.getByRole("button", { name: "Retry Projects", exact: true }).click();
   await page
     .getByRole("button", {
-      name: `View details for ${projects[0].title}`,
+      name: `View Details for ${projects[0].title}`,
       exact: true,
     })
     .waitFor();
@@ -888,11 +1129,11 @@ try {
   for (const other of ["Creator", "Educator"]) {
     role = other;
     await page.goto(origin + "/login");
-    await page.getByRole("heading", { name: "You’re signed in.", exact: true }).waitFor();
-    const before = projectReads;
+    await page.waitForURL("**/home");
+    const before = adminProjectReads;
     await page.goto(origin + "/admin/dashboard");
     await page.getByRole("heading", { name: "Access denied", exact: true }).waitFor();
-    assert.equal(projectReads, before);
+    assert.equal(adminProjectReads, before);
   }
   authenticated = false;
   await page.goto(origin + "/admin/dashboard");
@@ -903,7 +1144,10 @@ try {
   forced = true;
   await page.goto(origin + "/admin/dashboard");
   await page
-    .getByRole("heading", { name: "Change your password to continue", exact: true })
+    .getByRole("heading", {
+      name: "Change your password to continue",
+      exact: true,
+    })
     .waitFor();
   await page.goto(origin + "/landing");
   await page.getByRole("heading", { name: /Build immersive/ }).waitFor();

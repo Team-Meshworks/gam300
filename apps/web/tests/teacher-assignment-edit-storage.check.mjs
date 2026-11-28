@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "vite";
 import { launchBrowser } from "./browser-security.mjs";
+import { exhaustStorage } from "./local-storage-quota.mjs";
 
 const teacher = "7ea0882b-9365-4b9c-b8b8-e5ee113ad07e";
 const org = "ef580108-e406-4c8e-ac76-75cd41e9d2dc";
@@ -102,30 +103,36 @@ try {
     .locator("article")
     .filter({ has: page.locator(`[id="teacher-project-${classId}:${assignmentId}"]`) });
   await assignmentCard.getByRole("button", { name: "View Details" }).click();
-  await page.getByRole("button", { name: "Edit project details" }).click();
-  const dialog = page.getByRole("dialog", { name: "Edit project details" });
-  await dialog.getByLabel("Project title").fill("Unsaved teacher changes");
-  await page.evaluate(() => {
-    const original = Storage.prototype.setItem;
-    Storage.prototype.setItem = function (key, value) {
-      if (key.startsWith("spatia.assignment.edit:"))
-        throw new DOMException("Quota exceeded", "QuotaExceededError");
-      return original.call(this, key, value);
-    };
-  });
+  await page.getByRole("button", { name: "Edit Project Description" }).click();
+  const dialog = page.getByRole("group", { name: "Edit Project Description", exact: true });
+  await dialog
+    .getByRole("textbox", { name: /^Project description/ })
+    .fill("Unsaved teacher changes");
+  const restoreStorage = await exhaustStorage(page);
   await dialog.getByRole("button", { name: "Save changes" }).click();
   await dialog
     .getByRole("alert")
     .filter({ hasText: /not sent/i })
     .waitFor();
   assert.equal(saved, null, "Storage failure occurs before any PATCH is sent");
-  assert.equal(await dialog.getByLabel("Project title").inputValue(), "Unsaved teacher changes");
-  assert.equal(await dialog.getByLabel("Project title").isEditable(), true);
+  assert.equal(
+    await dialog.getByRole("textbox", { name: /^Project description/ }).inputValue(),
+    "Unsaved teacher changes",
+  );
+  assert.equal(
+    await dialog.getByRole("textbox", { name: /^Project description/ }).isEditable(),
+    true,
+  );
   assert.equal(await dialog.getByRole("button", { name: "Retry same request" }).count(), 0);
-  page.once("dialog", (confirmation) => confirmation.dismiss());
+  await restoreStorage();
   await dialog.getByRole("button", { name: "Cancel" }).click();
-  assert.equal(await dialog.isVisible(), true, "Unsaved changes require confirmation to close");
-  assert.equal(await dialog.getByLabel("Project title").inputValue(), "Unsaved teacher changes");
+  await dialog.waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "Edit Project Description" }).click();
+  assert.notEqual(
+    await dialog.getByRole("textbox", { name: /^Project description/ }).inputValue(),
+    "Unsaved teacher changes",
+    "Cancel discards the unsent inline edit",
+  );
   console.log("Assignment edit storage failure preserves unsent changes");
 } finally {
   await browser?.close();

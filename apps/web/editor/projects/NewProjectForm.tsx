@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faCircleInfo, faImage } from "@fortawesome/free-solid-svg-icons";
+import { Icon } from "@iconify/react/offline";
+import infoIcon from "@iconify-icons/lucide/info";
+import imageIcon from "@iconify-icons/lucide/image";
 import { Button } from "../../shared/ui/Button";
 import { Field } from "../../shared/ui/Field";
 import { playUiSound } from "../audio/ui-sounds";
@@ -35,12 +36,17 @@ export function NewProjectForm({
   showImageOptions = true,
   initialClassId = "",
   dateOnly = false,
+  customClassSelect = dateOnly,
   onClassChange,
   onSubmit,
   onCreated,
   onPreview,
   onCancel,
   onNavigationStateChange,
+  rosterMessage = "",
+  manageClassesUrl,
+  onRefreshClasses,
+  classesMessage = "",
 }: {
   organizationName: string;
   creatorName: string;
@@ -49,13 +55,35 @@ export function NewProjectForm({
   showImageOptions?: boolean;
   initialClassId?: string;
   dateOnly?: boolean;
+  customClassSelect?: boolean;
   onClassChange?: (classId: string) => void;
   onSubmit?: (draft: NewProjectDraft) => Promise<ProjectCreationResult>;
   onCreated?: (projectId: string) => void;
   onPreview?: (draft: NewProjectDraft) => void;
   onCancel?: () => void;
   onNavigationStateChange?: (state: FormNavigationState) => void;
+  rosterMessage?: string | null;
+  manageClassesUrl?: string;
+  onRefreshClasses?: () => void;
+  classesMessage?: string;
 }) {
+  const refreshClassesRef = useRef(onRefreshClasses);
+  useLayoutEffect(() => {
+    refreshClassesRef.current = onRefreshClasses;
+  }, [onRefreshClasses]);
+  useEffect(() => {
+    if (!manageClassesUrl) return;
+    const refresh = () => refreshClassesRef.current?.();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [manageClassesUrl]);
   const [phase, setPhase] = useState<"editing" | "pending" | "created" | "unknown">("editing");
   const [error, setError] = useState("");
   const inFlight = useRef(false);
@@ -72,7 +100,10 @@ export function NewProjectForm({
   useEffect(() => {
     if (error) errorRef.current?.focus();
   }, [error]);
-  const [initialForm] = useState(() => ({ ...emptyForm, classId: initialClassId }));
+  const [initialForm] = useState(() => ({
+    ...emptyForm,
+    classId: initialClassId,
+  }));
   const [form, setForm] = useState(initialForm);
   const [selectorReset, setSelectorReset] = useState(0);
   const [selected, setSelected] = useState<readonly string[]>([]);
@@ -212,6 +243,12 @@ export function NewProjectForm({
             </Field>
             <div className="sp-form-row">
               <ClassSelect
+                custom={customClassSelect}
+                manageClassesUrl={
+                  manageClassesUrl
+                    ? `${manageClassesUrl}${!classes.length ? "&create=1" : form.classId ? `&classId=${encodeURIComponent(form.classId)}` : ""}`
+                    : undefined
+                }
                 id="project-class"
                 classes={classes}
                 value={form.classId}
@@ -223,15 +260,47 @@ export function NewProjectForm({
                 }}
               />
               <Field id="project-due" label={dateOnly ? "Due date" : "Due date and time"} required>
-                <input
-                  id="project-due"
-                  type={dateOnly ? "date" : "datetime-local"}
-                  required
-                  value={form.dueDate}
-                  onChange={(event) => update("dueDate", event.target.value)}
-                />
+                <div
+                  className={dateOnly ? "sp-date-control" : undefined}
+                  data-empty={!form.dueDate}
+                >
+                  <input
+                    id="project-due"
+                    type={dateOnly ? "date" : "datetime-local"}
+                    required
+                    value={form.dueDate}
+                    onChange={(event) => update("dueDate", event.target.value)}
+                  />
+                  {dateOnly && !form.dueDate && <span aria-hidden="true">Choose a date</span>}
+                </div>
               </Field>
             </div>
+            {manageClassesUrl &&
+              (!classes.length ||
+                (form.classId && !students.length && rosterMessage !== null) ||
+                classesMessage) && (
+                <div className="sp-project-class-help">
+                  {!classes.length && (
+                    <p className="sp-hint">
+                      No classes yet. Create a class and enrol students, then return here. Your
+                      project details stay here.
+                    </p>
+                  )}
+                  {classes.length > 0 &&
+                    form.classId &&
+                    !students.length &&
+                    rosterMessage !== null && (
+                      <p className="sp-hint">
+                        Manage this class to enrol existing student accounts, then return here.
+                      </p>
+                    )}
+                  {classesMessage && (
+                    <p className="sp-hint" role="status">
+                      {classesMessage}
+                    </p>
+                  )}
+                </div>
+              )}
             {showImageOptions && (
               <>
                 <fieldset className="sp-image-options">
@@ -243,11 +312,10 @@ export function NewProjectForm({
                           key={type}
                           className="sp-gallery-button"
                           onClick={() => {
-                            update("imageType", "Cover image");
                             coverInputRef.current?.click();
                           }}
                         >
-                          <FontAwesomeIcon icon={faImage} aria-hidden="true" />
+                          <Icon icon={imageIcon} aria-hidden="true" />
                           <span>Gallery</span>
                         </Button>
                       ) : (
@@ -259,24 +327,23 @@ export function NewProjectForm({
                             checked={form.imageType === type}
                             onChange={() => update("imageType", type)}
                           />
-                          <FontAwesomeIcon icon={faImage} aria-hidden="true" />
+                          <Icon icon={imageIcon} aria-hidden="true" />
                           <span>{type}</span>
                         </label>
                       ),
                     )}
                   </div>
                   <p className="sp-hint">
-                    Select a cover picture from your device. The 360° viewer is not connected yet.
+                    Choose Cover image or 360°, then use Gallery to select an image from your
+                    device. A 360° image must be twice as wide as it is high.
                   </p>
                 </fieldset>
-                <div hidden={form.imageType !== "Cover image"}>
-                  <CoverImagePicker
-                    key={selectorReset}
-                    file={coverImage}
-                    onChange={setCoverImage}
-                    inputRef={coverInputRef}
-                  />
-                </div>
+                <CoverImagePicker
+                  key={selectorReset}
+                  file={coverImage}
+                  onChange={setCoverImage}
+                  inputRef={coverInputRef}
+                />
               </>
             )}
             <Field id="project-description" label="Project description" required>
@@ -305,16 +372,19 @@ export function NewProjectForm({
                 placeholder="Add the steps, exhibit requirements and submission guidelines students should follow."
               />
             </Field>
-            <p className="sp-hint">
-              <FontAwesomeIcon icon={faCircleInfo} aria-hidden="true" />{" "}
+            <p className="sp-hint sp-project-edit-hint">
+              <span title="Project details, students and the due date can be edited later">
+                <Icon icon={infoIcon} width={14} height={14} aria-hidden="true" />
+              </span>{" "}
               {dateOnly
-                ? "You can edit project details, students and due date later."
+                ? "You can edit project details, students and the due date later."
                 : "Each selected student receives an independent draft with these instructions."}
             </p>
           </div>
           <StudentSelector
             key={selectorReset}
             students={available}
+            statusMessage={rosterMessage}
             emptyMessage={
               form.classId
                 ? "No enrolled students are available in this class."
@@ -329,9 +399,7 @@ export function NewProjectForm({
             <strong>
               {selected.length} {selected.length === 1 ? "student" : "students"} selected
             </strong>
-            <p className="sp-hint">
-              Check your project details and select up to 20 students before creating.
-            </p>
+            <p className="sp-hint">Choose the students who will receive this project.</p>
           </div>
           <div className="sp-actions">
             <Button

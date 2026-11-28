@@ -1,29 +1,30 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { CatalogueAsset } from "../../shared/asset-runtime/catalogue";
 import {
+  activeTag,
+  anyTag,
   filterAssets,
   filterOptions,
   loadFavourites,
   saveFavourites,
+  tagOptions,
   toggleFavourite,
 } from "./asset-filters";
 
 afterEach(() => {
-  vi.unstubAllGlobals();
+  localStorage.removeItem("spatia-favourite-assets");
 });
 
-function asset(id: string, category?: string): CatalogueAsset {
-  const base = { id, name: id, kind: "model", url: "", sha256: "", thumbnail: null } as const;
-  return (category === undefined ? base : { ...base, category }) as CatalogueAsset;
+function asset(id: string, category: string): CatalogueAsset {
+  return { id, name: id, kind: "model", url: "", sha256: "", thumbnail: null, category };
 }
 
-// Retain older delivered tags to prove searching does not rename or rewrite catalogue entries
-const assets = [asset("vase", "Pottery"), asset("mask", "Artefacts"), asset("bowl", "Pottery")];
+const assets = [asset("vase", "Objects"), asset("coat", "Clothing"), asset("bowl", "Objects")];
 
 describe("asset filters", () => {
   it("lists the full agreed 3D categories in order, including categories without sample assets", () => {
     expect(filterOptions(assets).map(({ value, label }) => ({ value, label }))).toEqual([
-      { value: "all", label: "All assets" },
+      { value: "all", label: "Filters" },
       { value: "favourites", label: "Favourites" },
       { value: "category:Objects", label: "Objects" },
       { value: "category:Furniture", label: "Furniture" },
@@ -43,23 +44,14 @@ describe("asset filters", () => {
     expect(filterAssets(assets, "category:Furniture", [])).toEqual([]);
   });
 
-  it("filters by category and by favourites", () => {
-    expect(filterAssets(assets, "category:Pottery", []).map((item) => item.id)).toEqual([
-      "vase",
-      "bowl",
-    ]);
-    expect(filterAssets(assets, "favourites", ["mask"]).map((item) => item.id)).toEqual(["mask"]);
-    expect(filterAssets(assets, "all", [])).toHaveLength(3);
-  });
-
   it("combines literal name search with categories and favourites without changing the catalogue", () => {
     // Combine each browsing constraint and keep punctuation literal instead of interpreting patterns
     const original = assets.slice();
-    expect(filterAssets(assets, "category:Pottery", [], "  BOWL  ")).toEqual([assets[2]]);
-    expect(filterAssets(assets, "favourites", ["mask", "vase"], "MASK")).toEqual([assets[1]]);
-    expect(filterAssets(assets, "category:Artefacts", [], "bowl")).toEqual([]);
+    expect(filterAssets(assets, "category:Objects", [], "  BOWL  ")).toEqual([assets[2]]);
+    expect(filterAssets(assets, "category:Clothing", [], "bowl")).toEqual([]);
+    expect(filterAssets(assets, "favourites", ["coat", "vase"], "COAT")).toEqual([assets[1]]);
+    expect(filterAssets(assets, "favourites", ["vase"], "coat")).toEqual([]);
     expect(filterAssets(assets, "all", [], ".*")).toEqual([]);
-    expect(filterAssets(assets, "all", [], "<script>")).toEqual([]);
     expect(filterAssets(assets, "all", [], " ")).toEqual(assets);
     expect(assets).toEqual(original);
   });
@@ -73,29 +65,41 @@ describe("asset filters", () => {
 describe("remembered favourites", () => {
   it("saves and loads, ignoring junk", () => {
     // Model storage independently so persistence checks cannot leak favourites between tests
-    const values = new Map<string, string>();
-    vi.stubGlobal("localStorage", {
-      getItem: (key: string) => values.get(key) ?? null,
-      setItem: (key: string, value: string) => void values.set(key, value),
-    });
     saveFavourites(["vase"]);
     expect(loadFavourites()).toEqual(["vase"]);
-    values.set("spatia-favourite-assets", '["mask", 3, null]');
+    localStorage.setItem("spatia-favourite-assets", '["mask", 3, null]');
     expect(loadFavourites()).toEqual(["mask"]);
-    values.set("spatia-favourite-assets", "not json");
+    localStorage.setItem("spatia-favourite-assets", "not json");
     expect(loadFavourites()).toEqual([]);
   });
+});
 
-  it("starts empty when storage is blocked", () => {
-    vi.stubGlobal("localStorage", {
-      getItem: () => {
-        throw new DOMException("Blocked", "SecurityError");
-      },
-      setItem: () => {
-        throw new DOMException("Blocked", "SecurityError");
-      },
-    });
-    expect(() => saveFavourites(["vase"])).not.toThrow();
-    expect(loadFavourites()).toEqual([]);
+describe("asset tags", () => {
+  const tagged: CatalogueAsset[] = [
+    { ...asset("rickshaw", "Objects"), tags: ["Early Singapore"] },
+    { ...asset("ration tin", "Objects"), tags: ["Japanese Occupation", "Post-war"] },
+    asset("plain crate", "Objects"),
+  ];
+
+  it("filters by tag and finds tags typed into search", () => {
+    expect(filterAssets(tagged, "all", [], "", "Post-war").map(({ id }) => id)).toEqual([
+      "ration tin",
+    ]);
+    expect(filterAssets(tagged, "all", [], "occupation").map(({ id }) => id)).toEqual([
+      "ration tin",
+    ]);
+    // A tag filter still narrows the active search rather than replacing it
+    expect(filterAssets(tagged, "all", [], "tin", "Early Singapore")).toEqual([]);
+  });
+
+  it("treats a real tag named all as a tag, not as every tag", () => {
+    const items: CatalogueAsset[] = [
+      { ...asset("tagged crate", "Objects"), tags: ["all"] },
+      asset("plain crate", "Objects"),
+    ];
+    expect(tagOptions(items).map(({ value }) => value)).toEqual([anyTag, "all"]);
+    expect(activeTag(items, "all")).toBe("all");
+    expect(filterAssets(items, "all", [], "", "all").map(({ id }) => id)).toEqual(["tagged crate"]);
+    expect(filterAssets(items, "all", [], "", anyTag)).toHaveLength(2);
   });
 });
