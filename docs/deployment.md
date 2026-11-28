@@ -230,8 +230,9 @@ for a comparable run, down from 729.71 MiB. Organization billing covers a differ
 [Baseline run and artifacts](https://github.com/Team-Meshworks/gam300/actions/runs/44320426331)
 
 Three server test runners each use a disposable, loopback-only PostgreSQL 18.6 service on
-a memory-backed volume. Each builds in Release while preparing browser and proxy tooling,
-then discovers the full TUnit inventory. The planner distributes the serialized browser cases before
+a memory-backed volume. Each restores NuGet, installs web dependencies and extracts Caddy in parallel.
+The Release build packages the installed GLB validator and checks it against a real model before
+discovering the full TUnit inventory. The planner distributes the serialized browser cases before
 filling each runner by total class duration. The format
 checks run once alongside project-format validation. EF migration checks run once on the first
 server runner. Each runner verifies its TRX against its selected cases. All three runners must report
