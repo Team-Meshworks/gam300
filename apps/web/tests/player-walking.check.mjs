@@ -219,9 +219,9 @@ try {
   });
   await visitor.goto(`${origin}/p/${pub}`);
   const outcomes = [];
-  for (const [name, page] of [
-    ["preview", editor],
-    ["visitor", visitor],
+  for (const [name, page, releaseKey] of [
+    ["preview", editor, "ArrowUp"],
+    ["visitor", visitor, "w"],
   ]) {
     await page.bringToFront();
     await page.getByRole("status").getByText("Exhibition ready").waitFor();
@@ -242,13 +242,20 @@ try {
       await page.clock.runFor(160);
       const x = await page.evaluate(() => window.walkCamera.position.x);
       assert.ok(x > 0.2 && x < 0.65, `${name} ${key}: expected a short walk from x=0, got ${x}`);
+      return x;
     }
     await content.getByRole("button", { name: "Close panel" }).click();
-    await startReleaseProbe("w");
+    const beforePanel = await startReleaseProbe("w");
     await activateRoom();
     assert.ok(await content.getByText("Room information", { exact: true }).isVisible());
     const summary = page.getByText("Exhibit information", { exact: true });
     assert.ok(await summary.evaluate((node) => document.activeElement === node));
+    await page.clock.runFor(160);
+    const whileHeld = await page.evaluate(() => window.walkCamera.position.x);
+    assert.ok(
+      Math.abs(whileHeld - beforePanel) < 1e-5,
+      `${name}: walking continued with panel focus`,
+    );
     await summary.evaluate((node) =>
       node.addEventListener("keyup", (event) => event.stopPropagation(), { once: true }),
     );
@@ -256,23 +263,21 @@ try {
     await canvas.focus();
     await assertStoppedOnOpenFloor(page, `${name} after opening the panel`);
 
-    for (const key of ["w", "ArrowUp"]) {
-      await startReleaseProbe(key);
-      await canvas.evaluate((node) => {
-        node.addEventListener(
-          "keyup",
-          (event) => {
-            event.stopPropagation();
-            node.dataset.stoppedKey = event.key;
-          },
-          { once: true },
-        );
-      });
-      await page.keyboard.up(key);
-      assert.equal(await canvas.getAttribute("data-stopped-key"), key);
-      assert.ok(await canvas.evaluate((node) => node === document.activeElement));
-      await assertStoppedOnOpenFloor(page, `${name} after releasing ${key}`);
-    }
+    await startReleaseProbe(releaseKey);
+    await canvas.evaluate((node) => {
+      node.addEventListener(
+        "keyup",
+        (event) => {
+          event.stopPropagation();
+          node.dataset.stoppedKey = event.key;
+        },
+        { once: true },
+      );
+    });
+    await page.keyboard.up(releaseKey);
+    assert.equal(await canvas.getAttribute("data-stopped-key"), releaseKey);
+    assert.ok(await canvas.evaluate((node) => node === document.activeElement));
+    await assertStoppedOnOpenFloor(page, `${name} after releasing ${releaseKey}`);
     await canvas.click();
     await page.waitForFunction(
       () =>

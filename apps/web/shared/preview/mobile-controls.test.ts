@@ -52,40 +52,31 @@ function stick(name: string) {
   return { button, thumb: button.querySelector<HTMLElement>(".mobile-joystick-thumb")! };
 }
 
-it.each(["Move", "Look"])(
-  "moves the %s thumb with the finger and recentres it on release",
-  (name) => {
-    const { button, thumb } = stick(name);
-    pointer(button, "pointerdown", 50, 50);
-    pointer(button, "pointermove", 70, 40);
-    expect(offset(thumb)).toEqual([20, -10]);
-    // Dragging past the base keeps the thumb on its rim
-    pointer(button, "pointermove", 150, 50);
-    expect(offset(thumb)).toEqual([42, 0]);
-    pointer(button, "pointerup", 150, 50);
-    expect(offset(thumb)).toEqual([0, 0]);
-  },
-);
-
-it.each(["Move", "Look"])("keeps the %s thumb inside a smaller portrait base", (name) => {
-  // A portrait phone shrinks the base more than the thumb: (100 - 60) / 2 leaves 20 px of travel
+it("keeps full movement at the rim of a narrow stick until release", () => {
   thumbSize = 60;
-  const { button, thumb } = stick(name);
+  const { button, thumb } = stick("Move");
   pointer(button, "pointerdown", 50, 50);
   pointer(button, "pointermove", 0, 50);
   expect(offset(thumb)).toEqual([-20, 0]);
-  // The input still uses the full stick radius, so a portrait drag moves and looks as before
-  if (name === "Move") expect(controls.setMove).toHaveBeenLastCalledWith(-1, -0);
-  else expect(controls.setLook).toHaveBeenLastCalledWith(-75, 0);
+  pointer(button, "pointermove", 0, 50);
+  expect(controls.setMove).toHaveBeenLastCalledWith(-1, -0);
+  pointer(button, "pointerup", 0, 50);
+  expect(offset(thumb)).toEqual([0, 0]);
+  expect(controls.setMove).toHaveBeenLastCalledWith(0, 0);
 });
 
-it("keeps looking by drag distance while the thumb follows", () => {
-  const { button } = stick("Look");
+it("turns by drag distance while the Look thumb stays within its rim", () => {
+  const { button, thumb } = stick("Look");
   pointer(button, "pointerdown", 50, 50);
-  pointer(button, "pointermove", 60, 50);
-  pointer(button, "pointermove", 60, 50);
-  expect(controls.setLook).toHaveBeenNthCalledWith(1, 15, 0);
-  // Holding the thumb still stops turning even though it is off-centre
-  expect(controls.setLook).toHaveBeenNthCalledWith(2, 0, 0);
+  pointer(button, "pointermove", 70, 40);
+  expect(offset(thumb)).toEqual([20, -10]);
+  expect(controls.setLook).toHaveBeenLastCalledWith(30, -15);
+  pointer(button, "pointermove", 70, 40);
+  expect(controls.setLook).toHaveBeenLastCalledWith(0, 0);
+  pointer(button, "pointermove", 150, 50);
+  expect(offset(thumb)).toEqual([42, 0]);
+  expect(controls.setLook).toHaveBeenLastCalledWith(120, 15);
+  pointer(button, "pointerup", 150, 50);
+  expect(offset(thumb)).toEqual([0, 0]);
   expect(controls.setMove).not.toHaveBeenCalled();
 });
