@@ -135,7 +135,8 @@ export function ExistingProjectPicker({
           {selected?.context === context && (
             <div>
               <p>
-                Selected project: {projectLabel(selected)}. {selected.archived ? "Archived." : "Active."}
+                Selected project: {projectLabel(selected)}.{" "}
+                {selected.archived ? "Archived." : "Active."}
               </p>
               <Button
                 disabled={!active || busy}
