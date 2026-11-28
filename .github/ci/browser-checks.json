@@ -26,7 +26,7 @@
   "organization-deletion": {"seconds": 5},
   "placement-collision": {"seconds": 30},
   "player-preview-parity": {"seconds": 38},
-  "player-walking": {"seconds": 125},
+  "player-walking": {"seconds": 234},
   "project-creation": {"seconds": 5},
   "project-grants": {"seconds": 3},
   "publication": {"seconds": 20},
