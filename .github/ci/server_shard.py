@@ -20,6 +20,11 @@ def trx_display_name(name):
     return INVALID_XML_CHARACTER.sub(lambda match: f"\\u{ord(match[0]):04x}", name)
 
 
+def timing_group(class_name, display_name, browser):
+    case = f"{class_name}.{trx_display_name(display_name)}"
+    return case if case in browser else class_name
+
+
 def run(shard, count):
     if not 1 <= shard <= count:
         raise ValueError("Shard number must be between 1 and the shard count")
@@ -27,24 +32,25 @@ def run(shard, count):
         ["dotnet", ASSEMBLY, "--list-tests", "json", "--no-banner", "--no-ansi"],
         encoding="utf-8-sig",
     ))["tests"]
-    groups = defaultdict(list)
-    for test in tests:
-        groups[test["type"]["typeName"]].append(test)
-    ids = [test["uid"] for test in tests]
-    if len(groups) < count or len(set(ids)) != len(ids):
-        raise ValueError("Expected at least one test class per shard and unique discovered test UIDs")
-
     recorded = json.loads((HERE / "server-class-seconds.json").read_text())
     browser = json.loads((HERE / "server-browser-seconds.json").read_text())
-    shards = balance({name: recorded.get(name, len(cases)) for name, cases in groups.items()}, count,
-                     serial_seconds=browser)
+    groups = defaultdict(list)
+    for test in tests:
+        name = timing_group(test["type"]["typeName"], test["displayName"], browser)
+        groups[name].append(test)
+    ids = [test["uid"] for test in tests]
+    if len(groups) < count or len(set(ids)) != len(ids):
+        raise ValueError("Expected at least one test group per shard and unique discovered test UIDs")
+
+    weights = {name: recorded.get(name, browser.get(name, len(cases))) for name, cases in groups.items()}
+    shards = balance(weights, count, serial_seconds=browser)
     cases = [test for name in shards[shard - 1] for test in groups[name]]
     directory = Path("test-results/ci") / str(shard)
     directory.mkdir(parents=True, exist_ok=True)
     selector = directory / "selected.rsp"
     selector.write_text("--filter-uid\n" + "\n".join(json.dumps(test["uid"], ensure_ascii=False)
                                                     for test in cases) + "\n", encoding="utf-8")
-    print(f"Shard {shard}: {len(cases)} of {len(tests)} cases in {len(shards[shard - 1])} classes", flush=True)
+    print(f"Shard {shard}: {len(cases)} of {len(tests)} cases in {len(shards[shard - 1])} groups", flush=True)
     subprocess.run([
         "dotnet", ASSEMBLY, "@" + str(selector.resolve()), "--no-banner", "--no-ansi",
         "--results-directory", str(directory.resolve()), "--report-trx", "--report-trx-filename", "server.trx",
@@ -61,7 +67,8 @@ def run(shard, count):
         class_name = classes[node.attrib["testId"]]
         observed[class_name, node.attrib["testName"]] += 1
         hours, minutes, fraction = node.attrib["duration"].split(":")
-        seconds[class_name.rsplit(".", 1)[-1]] += int(hours) * 3600 + int(minutes) * 60 + float(fraction)
+        name = timing_group(class_name.rsplit(".", 1)[-1], node.attrib["testName"], browser)
+        seconds[name] += int(hours) * 3600 + int(minutes) * 60 + float(fraction)
     expected = Counter((test["type"]["namespace"] + "." + test["type"]["typeName"], trx_display_name(test["displayName"]))
                        for test in cases)
     if observed != expected:
