@@ -82,6 +82,19 @@ export function ExistingProjectPicker({
       setBusy(false);
     }
   }
+  const titleKey = (title: string) => title.trim().toLowerCase();
+  const seenTitles = new Set<string>();
+  const duplicateTitles = new Set<string>();
+  for (const row of rows ?? []) {
+    const key = titleKey(row.title);
+    if (seenTitles.has(key)) duplicateTitles.add(key);
+    seenTitles.add(key);
+  }
+  function projectLabel(project: Pick<ProjectSummary, "title" | "projectId">) {
+    return duplicateTitles.has(titleKey(project.title))
+      ? `${project.title} (#${project.projectId})`
+      : project.title;
+  }
   return (
     <section className="sp-creation-notice sp-create-recovery" aria-label="Choose existing project">
       <p>
@@ -101,7 +114,7 @@ export function ExistingProjectPicker({
                 .map((row) => (
                   <li key={row.projectId}>
                     <span>
-                      {row.title}
+                      {projectLabel(row)}
                       {row.archived ? " (Archived)" : ""}
                     </span>{" "}
                     <Button
@@ -122,7 +135,7 @@ export function ExistingProjectPicker({
           {selected?.context === context && (
             <div>
               <p>
-                Selected project: {selected.title}. {selected.archived ? "Archived." : "Active."}
+                Selected project: {projectLabel(selected)}. {selected.archived ? "Archived." : "Active."}
               </p>
               <Button
                 disabled={!active || busy}

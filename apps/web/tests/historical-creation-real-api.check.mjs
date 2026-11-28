@@ -105,10 +105,13 @@ try {
   await page.reload();
   await page.getByRole("button", { name: "Check status", exact: true }).click();
   await review(sources, selected).waitFor();
-  assert.match(await row(sources, sameName).textContent(), /Older gallery/);
+  for (const id of [selected, sameName]) {
+    await row(sources, id).getByText(`Older gallery (#${id})`, { exact: true }).waitFor();
+  }
   assert.ok(await review(sources, archived).isDisabled());
   assert.equal(await row(sources, hidden).count(), 0);
   await review(sources, selected).click();
+  await sources.getByText(`Selected project: Older gallery (#${selected}). Active.`).waitFor();
   await sources
     .getByRole("button", {
       name: "Use this existing source project",
