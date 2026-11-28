@@ -146,6 +146,7 @@ try {
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   await screen("spaces", "All 3D Spaces");
+  await page.getByRole("heading", { name: "No 3D spaces yet", exact: true }).waitFor();
   assert.ok(assetReads >= 2, "Both admin libraries load the real service route");
   for (const [path, title] of [
     ["spaces", "Upload 3D Space"],
