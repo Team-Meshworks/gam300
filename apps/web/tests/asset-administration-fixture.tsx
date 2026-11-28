@@ -60,6 +60,10 @@ const samples: AssetCandidate[] = initial.assets.flatMap((asset) =>
 );
 const sampleIds = new Set(samples.map((asset) => asset.id));
 
+function includeTags(policy: AssetAdministrationData["policy"], tags: readonly string[] = []) {
+  return { ...policy, tags: [...new Set([...(policy.tags ?? []), ...tags])] };
+}
+
 function AssetAdministrationPreview() {
   const [kind, setKind] = useState<AssetCandidate["kind"]>("environment");
   const [role, setRole] = useState("Administrator");
@@ -70,10 +74,6 @@ function AssetAdministrationPreview() {
 
   // Keep one adapter per scenario so changing controls cancels the previous screen session
   const records = useRef({ ...initial, assets: [...initial.assets, ...samples] });
-  function includeTags(tags: readonly string[] = []) {
-    const policy = records.current.policy;
-    return { ...policy, tags: [...new Set([...(policy.tags ?? []), ...tags])] };
-  }
 
   const service = useMemo<AssetAdministrationService>(
     () => ({
@@ -132,7 +132,7 @@ function AssetAdministrationPreview() {
         };
         records.current = {
           ...records.current,
-          policy: includeTags(value.tags),
+          policy: includeTags(records.current.policy, value.tags),
           assets: [
             ...records.current.assets.map((asset): AssetCandidate =>
               asset.id === input.replaces
@@ -157,7 +157,7 @@ function AssetAdministrationPreview() {
         };
         records.current = {
           ...records.current,
-          policy: includeTags(value.tags),
+          policy: includeTags(records.current.policy, value.tags),
           assets: records.current.assets.map((asset) => (asset.id === id ? value : asset)),
         };
         return { ok: true, value };
