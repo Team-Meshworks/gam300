@@ -150,18 +150,9 @@ public sealed class AssetTagTests
         using (var removed = await AuthTestRequests.PostAsync(fixture, $"/api/v1/admin/assets/{track.Id}/tags/remove", new AssetTagRemovalRequest("Post-war"), token: token))
             await Assert.That(removed.StatusCode).IsEqualTo(HttpStatusCode.OK);
 
-        // A rename that leaves tags alone omits them, so the removal is not undone
         var rename = new AssetDetailsRequest("Renamed piano", "audio", track.Category, new(track.Source, track.License, track.ReviewNotes),
             Expected: opened);
-        using (var save = await AuthTestRequests.PutAsync(fixture.Client, path, rename, token))
-        {
-            await Assert.That(save.StatusCode).IsEqualTo(HttpStatusCode.OK);
-            var record = (await save.Content.ReadFromJsonAsync<AssetAdministrationRecord>())!;
-            await Assert.That(record.Name).IsEqualTo("Renamed piano");
-            await Assert.That(record.Tags).IsEquivalentTo(new[] { "Early Singapore" });
-        }
-
-        // A tag edit from the same stale form would restore the removed tag, so it is rejected
+        // Only the tags have changed since the form opened
         var staleTags = rename with
         {
             Name = track.Name,
@@ -170,7 +161,16 @@ public sealed class AssetTagTests
         using (var stale = await AuthTestRequests.PutAsync(fixture.Client, path, staleTags, token))
             await AuthTestRequests.AssertProblemAsync(stale, HttpStatusCode.Conflict, "asset_stale");
 
-        // So is a save that would overwrite the newer name, even without tags
+        // A rename that leaves tags alone omits them, so the removal is not undone
+        using (var save = await AuthTestRequests.PutAsync(fixture.Client, path, rename, token))
+        {
+            await Assert.That(save.StatusCode).IsEqualTo(HttpStatusCode.OK);
+            var record = (await save.Content.ReadFromJsonAsync<AssetAdministrationRecord>())!;
+            await Assert.That(record.Name).IsEqualTo("Renamed piano");
+            await Assert.That(record.Tags).IsEquivalentTo(new[] { "Early Singapore" });
+        }
+
+        // The same form now holds a stale name even when it omits tags
         using (var staleName = await AuthTestRequests.PutAsync(fixture.Client, path, rename with
         {
             Name = "Another name"
