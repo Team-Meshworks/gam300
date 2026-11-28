@@ -59,6 +59,7 @@
   "visitor": {"seconds": 65, "fixtures": [
     "tests/visitor-rooms.check.mjs",
     "tests/visitor-v2.check.mjs",
+    "tests/native-media-cases.mjs",
     "tests/native-media-fixture.mjs"
   ]},
   "workspace-assignments": {"seconds": 7}

@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from browser_matrix import changed_paths, plan
+from browser_matrix import HERE, changed_paths, plan
 from server_shard import trx_display_name
 from sharding import balance
 
@@ -124,11 +124,14 @@ class CiSelectionTests(unittest.TestCase):
 
 
 class RepositorySelectionTests(unittest.TestCase):
-    def test_visitor_content_fixture_only_runs_visitor(self):
-        result = plan("pull_request", ["apps/web/tests/visitor-v2.check.mjs"])
-        self.assertEqual([shard["checks"] for shard in result["browser"]], ["visitor"])
-        self.assertFalse(result["server"])
-        self.assertEqual(result["unit_files"], [])
+    @unittest.skipUnless((HERE / "browser-checks.json").is_file(), "requires the repository browser catalog")
+    def test_nested_visitor_scenarios_only_run_visitor(self):
+        for name in ("visitor-v2.check.mjs", "native-media-cases.mjs", "native-media-fixture.mjs"):
+            with self.subTest(name=name):
+                result = plan("pull_request", ["apps/web/tests/" + name])
+                self.assertEqual([shard["checks"] for shard in result["browser"]], ["visitor"])
+                self.assertFalse(result["server"])
+                self.assertEqual(result["unit_files"], [])
 
 
 if __name__ == "__main__":
