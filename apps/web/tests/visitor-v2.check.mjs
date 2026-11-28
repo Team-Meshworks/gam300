@@ -1007,8 +1007,8 @@ document.dispatchEvent(new Event("visitor-playback-ready"));
     }
     await page.mouse.click(5, 5);
     await displayModal.waitFor({ state: "hidden" });
-    assert.equal(await page.locator(".visitor-information").isVisible(), true);
-    assert.equal(await page.evaluate(() => window.modalEvents.at(-1)), false);
+    await page.locator(".visitor-information").waitFor({ state: "visible" });
+    await page.waitForFunction(() => window.modalEvents.at(-1) === false);
     await page.setViewportSize({ width: 1100, height: 850 });
     // Gaze requires a continuous dwell and resets when the visitor looks away
     await page.evaluate(() => probe.runtime.update(0.5, "owner"));

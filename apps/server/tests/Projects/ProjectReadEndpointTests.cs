@@ -17,7 +17,7 @@ using Spatia.Server.Projects;
 
 namespace Spatia.Server.Tests;
 
-[NotInParallel("Browser")]
+[NotInParallel(nameof(ProjectReadEndpointTests))]
 public sealed class ProjectReadEndpointTests
 {
     private const string BodyMarker = "private-read-document-sentinel";
@@ -355,15 +355,16 @@ public sealed class ProjectReadEndpointTests
     }
 
     [Test]
+    [NotInParallel("Browser")]
     public async Task Browser_ProjectListOpenAndAccountSwitchUseCurrentSession()
     {
+        var editor = BrowserEditorBuild.ForTestRun;
         await using var fixture = await HttpsApplicationFixture.CreateAsync(map: app =>
         {
             // Stream the built editor over the fixture's HTTPS origin. Sending large GLBs
             // through Playwright route.fulfill exceeds Chrome's DevTools message capacity.
-            // This child directory is private to this test and cleaned up with the fixture.
-            var editorDirectory = System.IO.Path.Combine(app.Configuration["DataProtection:KeyDirectory"]!, "editor-static");
-            Directory.CreateDirectory(editorDirectory);
+            // The read-only build is shared by this process and cleaned up by the assembly.
+            var editorDirectory = editor.DirectoryPath;
             var files = new PhysicalFileProvider(editorDirectory);
             app.Lifetime.ApplicationStopped.Register(files.Dispose);
             var contentTypes = new FileExtensionContentTypeProvider();
@@ -425,7 +426,8 @@ public sealed class ProjectReadEndpointTests
             userId = manager,
             organizationId = firstProject.OrganizationId
         }));
-        start.ArgumentList.Add(System.IO.Path.Combine(fixture.KeyDirectory, "editor-static"));
+        start.ArgumentList.Add(editor.DirectoryPath);
+        start.ArgumentList.Add(await editor.LargestModelJson);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the project browser check.");
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
@@ -450,7 +452,8 @@ public sealed class ProjectReadEndpointTests
         await Assert.That(browserOutput.Contains("largest catalogue asset streamed over HTTPS", StringComparison.Ordinal)).IsTrue();
         await Assert.That(string.IsNullOrWhiteSpace(await error)).IsTrue();
 
-        await File.WriteAllTextAsync(System.IO.Path.Combine(serverDirectory, ".artifacts/scrum45-part7-browser-version.txt"), browserOutput);
+        var artifacts = Directory.CreateDirectory(System.IO.Path.Combine(serverDirectory, ".artifacts"));
+        await File.WriteAllTextAsync(System.IO.Path.Combine(artifacts.FullName, "scrum45-part7-browser-version.txt"), browserOutput);
     }
 
     [Test]

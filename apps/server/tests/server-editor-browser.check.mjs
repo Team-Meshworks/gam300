@@ -1,33 +1,9 @@
 import assert from "node:assert/strict";
 import { sceneNameInput } from "../../web/tests/authoring-project-fixture.mjs";
-import { createHash } from "node:crypto";
 
-// Called inside the existing disposable HTTPS/PostgreSQL fixture. Only static editor
-// files are built into its private static directory; login, reads, saves and
-// conflicts use the real API. No asset bodies cross Playwright's DevTools pipe.
-export async function checkServerEditor(
-  browser,
-  origin,
-  accounts,
-  build,
-  webRoot,
-  editorDirectory,
-) {
-  const built = await build({
-    configFile: webRoot + "vite.config.ts",
-    logLevel: "silent",
-    build: { write: true, outDir: editorDirectory, emptyOutDir: false },
-  });
-  const output = (Array.isArray(built) ? built[0] : built).output;
-  const largest = output
-    .filter((file) => file.type === "asset" && file.fileName.endsWith(".glb"))
-    .sort((a, b) => Buffer.byteLength(b.source) - Buffer.byteLength(a.source))[0];
-  assert.ok(largest, "The actual catalogue must be present in the editor build");
-  const asset = {
-    path: "/" + largest.fileName,
-    bytes: Buffer.byteLength(largest.source),
-    sha256: createHash("sha256").update(largest.source).digest("hex"),
-  };
+// The disposable HTTPS/PostgreSQL fixture serves a process-shared, read-only editor build.
+// Login, reads, saves and conflicts use the real API. No asset bodies cross Playwright's DevTools pipe.
+export async function checkServerEditor(browser, origin, accounts, asset) {
   const contexts = [];
   const open = async (account, verifyTransport = false) => {
     const context = await browser.newContext({ ignoreHTTPSErrors: true });

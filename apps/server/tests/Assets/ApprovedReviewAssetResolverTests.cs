@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -153,10 +154,11 @@ public sealed class ApprovedReviewAssetResolverTests
         var environment = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Production" }).Environment;
         var production = new ProjectDocumentService(environment, database);
         var projectId = Guid.NewGuid();
-        var baseline = ProjectTestDocuments.Create(projectId, "Approved production assets")
+        string ApprovedProject(int version) => ProjectTestDocuments.Create(projectId, "Approved production assets", version)
             .Replace("test-room-v1", room.Id.ToString(), StringComparison.Ordinal)
             .Replace("test-crate-v1", model.Id.ToString(), StringComparison.Ordinal);
 
+        var baseline = ApprovedProject(1);
         await Assert.That(production.Read(projectId, baseline).Ok).IsTrue();
 
         var rooms = new[] { "room-space1-v1", "room-doors-1-v1", "room-doors-2-v1", "room-doors-3-v1", "room-doors-4-v1",
@@ -176,6 +178,19 @@ public sealed class ApprovedReviewAssetResolverTests
 
         await Assert.That(library.Ok).IsFalse();
         await Assert.That(library.Error!.Path).IsEqualTo("project.scenes[0].objects[0].assetId");
+
+        var content = JsonNode.Parse(ApprovedProject(2))!;
+        await Assert.That(production.Read(projectId, content.ToJsonString()).Ok).IsTrue();
+        var components = content["scenes"]![0]!["objects"]![0]!["components"]!.AsArray();
+        var index = components.Count;
+        foreach (var sample in ProjectTestDocuments.PackagedMedia("image").Concat(ProjectTestDocuments.PackagedMedia("video")))
+        {
+            components.Add(sample);
+            var result = production.Read(projectId, content.ToJsonString());
+            await Assert.That(result.Error?.Path).IsEqualTo($"project.scenes[0].objects[0].components[{index}].assetId")
+                .Because(sample["assetId"]!.GetValue<string>());
+            components.RemoveAt(index);
+        }
     }
 
     private static AssetCandidate Candidate(string kind, Guid actor)
