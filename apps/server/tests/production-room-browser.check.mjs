@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { buildBrowserEditor } from "./build-browser-editor.mjs";
 import { launchBrowser } from "../../web/tests/browser-security.mjs";
 import { placeAtRoomCenter } from "../../web/tests/placement-fixture.mjs";
 
@@ -15,6 +15,7 @@ const [
   artifactDirectory,
   authoringJson,
   scenario = "all",
+  editorBuild,
 ] = process.argv.slice(2);
 const authoring = JSON.parse(authoringJson);
 const target = new URL(origin);
@@ -25,22 +26,19 @@ assert.ok(
 );
 assert.ok(["rooms", "authoring", "all"].includes(scenario));
 await mkdir(artifactDirectory, { recursive: true });
-// Both scenarios exercise the same production build in the fixture's private directory.
-if (scenario !== "authoring") {
-  console.log("Building the production editor");
-  const webRoot = fileURLToPath(new URL("../../web/", import.meta.url)).replaceAll("\\", "/");
-  const { build } = await import("../../web/node_modules/vite/dist/node/index.js");
-  await build({
-    configFile: webRoot + "vite.config.ts",
-    logLevel: "silent",
-    build: { write: true, outDir: editorDirectory, emptyOutDir: false },
-  });
+// Use the process-shared build when prepared; standalone room checks build their own.
+if (scenario !== "authoring" && editorBuild !== "prepared") {
+  console.time("Production editor build");
+  await buildBrowserEditor(editorDirectory);
+  console.timeEnd("Production editor build");
 }
+console.time(`${scenario} Chrome startup`);
 const browser = await launchBrowser({
   target: origin,
   args: ["--enable-unsafe-swiftshader"],
   verificationOutput: "stdout",
 });
+console.timeEnd(`${scenario} Chrome startup`);
 const contexts = [];
 let page;
 const errors = [];
@@ -48,6 +46,7 @@ const failedResponses = [];
 const consoleErrors = [];
 
 async function openEditor(id = projectId) {
+  console.time("Fresh context and login");
   const context = await browser.newContext({
     ignoreHTTPSErrors: true,
     viewport: { width: 1440, height: 1024 },
@@ -89,10 +88,13 @@ async function openEditor(id = projectId) {
   });
   assert.equal(session.status, 200);
   assert.equal(session.value.developmentAssetsAllowed, false);
+  console.timeEnd("Fresh context and login");
+  console.time("Load editor and scene");
   await next.goto(`${origin}/?projectId=${encodeURIComponent(id)}`);
   await next.getByRole("status").filter({ hasText: "Scene ready" }).waitFor();
   const chooser = next.getByRole("button", { name: "Close base model chooser", exact: true });
   if (await chooser.isVisible()) await chooser.click();
+  console.timeEnd("Load editor and scene");
   return next;
 }
 
@@ -297,8 +299,11 @@ async function checkAssetAuthoring() {
       ),
     ),
   );
+  const audioPath = `/api/v1/projects/${authoring.projectId}/assets/${authoring.audioId}/bytes`;
+  // The player retries temporary 429/503 responses. Check the result of that same playback request.
   const audioBytes = page.waitForResponse(
-    (response) => response.url().includes(authoring.audioId) && response.url().endsWith("/bytes"),
+    (response) =>
+      new URL(response.url()).pathname === audioPath && ![429, 503].includes(response.status()),
   );
   await page.getByRole("button", { name: "Preview", exact: true }).click();
   const playing = await audioBytes;
@@ -326,9 +331,11 @@ async function checkAssetAuthoring() {
 }
 
 try {
+  console.time(`${scenario} browser interactions`);
   if (scenario !== "authoring") await checkRooms();
   if (scenario !== "rooms") await checkAssetAuthoring();
   assert.deepEqual(errors, []);
+  console.timeEnd(`${scenario} browser interactions`);
 } catch (error) {
   if (page && !page.isClosed()) {
     console.error(

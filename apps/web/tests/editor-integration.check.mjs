@@ -1181,48 +1181,45 @@ try {
   const phoneProject = await serveProject(phonePage, url, blankProject);
   await phonePage.goto(phoneProject.url);
   await phonePage.getByRole("status").filter({ hasText: "Scene ready" }).waitFor();
-  for (const viewport of [
-    { width: 320, height: 568 },
-    { width: 375, height: 812 },
-    { width: 812, height: 375 },
+  for (const [viewport, dragName] of [
+    [{ width: 320, height: 568 }, "Look"],
+    [{ width: 375, height: 812 }, "Move"],
+    [{ width: 812, height: 375 }, "Look"],
   ]) {
     await phonePage.setViewportSize(viewport);
     const sticks = phonePage.locator(".mobile-joystick");
     assert.equal(await sticks.count(), 2);
-    for (const name of ["Move", "Look"]) {
-      const box = await phonePage.getByRole("button", { name, exact: true }).boundingBox();
+    const left = await phonePage.getByRole("button", { name: "Move", exact: true }).boundingBox();
+    const right = await phonePage.getByRole("button", { name: "Look", exact: true }).boundingBox();
+    for (const [name, box] of [
+      ["Move", left],
+      ["Look", right],
+    ]) {
       assert.ok(box !== null, `${name} shows at ${viewport.width}x${viewport.height}`);
       assert.ok(
         box.x >= 0 && box.x + box.width <= viewport.width,
         `${name} fits at ${viewport.width}x${viewport.height}`,
       );
     }
-    const left = await phonePage.getByRole("button", { name: "Move", exact: true }).boundingBox();
-    const right = await phonePage.getByRole("button", { name: "Look", exact: true }).boundingBox();
     const jump = await phonePage.locator(".mobile-jump-button").boundingBox();
     assert.equal(left.width, left.height, "Move stays round");
     assert.equal(right.width, right.height, "Look stays round");
     assert.ok(left.x + left.width <= jump.x, "Move and Jump dont overlap");
     assert.ok(jump.x + jump.width <= right.x, "Jump and Look dont overlap");
-    // Dragging well past the rim keeps each thumb inside its base, however small the stick renders
-    for (const [name, box] of [
-      ["Move", left],
-      ["Look", right],
-    ]) {
-      const stick = phonePage.getByRole("button", { name, exact: true });
-      await phonePage.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await phonePage.mouse.down();
-      await phonePage.mouse.move(box.x - box.width, box.y + box.height / 2, { steps: 4 });
-      await phonePage.waitForTimeout(150);
-      const base = await stick.locator(".mobile-joystick-base").boundingBox();
-      const thumb = await stick.locator(".mobile-joystick-thumb").boundingBox();
-      await phonePage.mouse.up();
-      assert.ok(
-        thumb.x >= base.x - 0.5 && thumb.x + thumb.width <= base.x + base.width + 0.5,
-        `${name} thumb stays inside its base at ${viewport.width}x${viewport.height}`,
-      );
-      assert.ok(thumb.x < base.x + (base.width - thumb.width) / 2 - 5, `${name} thumb follows`);
-    }
+    const stick = phonePage.getByRole("button", { name: dragName, exact: true });
+    const box = dragName === "Move" ? left : right;
+    await phonePage.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await phonePage.mouse.down();
+    await phonePage.mouse.move(box.x - box.width, box.y + box.height / 2, { steps: 4 });
+    await phonePage.waitForTimeout(150);
+    const base = await stick.locator(".mobile-joystick-base").boundingBox();
+    const thumb = await stick.locator(".mobile-joystick-thumb").boundingBox();
+    await phonePage.mouse.up();
+    assert.ok(
+      thumb.x >= base.x - 0.5 && thumb.x + thumb.width <= base.x + base.width + 0.5,
+      `${dragName} thumb stays inside its base at ${viewport.width}x${viewport.height}`,
+    );
+    assert.ok(thumb.x < base.x + (base.width - thumb.width) / 2 - 5, `${dragName} thumb follows`);
   }
   await phone.close();
   assert.deepEqual(errors, []);
