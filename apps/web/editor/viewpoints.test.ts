@@ -185,3 +185,22 @@ it("reorders views in one undo step and preserves the order through recovery and
   expect(restored.getSnapshot().canRedo).toBe(false);
   expect(views(restored).map((v) => v.name)).toEqual(["C", "A", "B"]);
 });
+
+it("keeps the original scene camera after deleting its last saved view and reloading", () => {
+  const store = setup();
+  const original = store.getSnapshot().project!.scenes[0]!.startCamera;
+  store.addViewpoint("Default View", original);
+  const id = views(store)[0]!.id;
+  store.deleteViewpoint(id);
+  const json = serializeProject(store.getSnapshot().project, kinds);
+  expect(json.ok).toBe(true);
+  if (!json.ok) return;
+  const restored = setup();
+  expect(restored.loadProject(json.value, kinds, store.getRecoveryHistory()).ok).toBe(true);
+  expect(views(restored)).toHaveLength(0);
+  expect(restored.getSnapshot().project!.scenes[0]!.startCamera).toEqual(original);
+  restored.undo();
+  expect(views(restored)[0]!.id).toBe(id);
+  restored.undo();
+  expect(views(restored)).toHaveLength(0);
+});

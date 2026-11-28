@@ -1,3 +1,4 @@
+import jsQR from "jsqr";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -25,6 +26,11 @@ const projects = ids.map((projectId, index) => ({
   archived: false,
   permissions: { canEdit: true, canManage: true, canPublish: true },
 }));
+const independent = {
+  ...projects[0],
+  projectId: "b02f8b83-9b55-4ca8-b69a-d99b79248cb3",
+  title: "Independent gallery",
+};
 const assignments = ids.map((projectId, index) => ({
   assignmentId: projectId,
   title: titles[index],
@@ -69,6 +75,7 @@ try {
   for (const role of ["Educator", "Creator"]) {
     const educator = role === "Educator";
     const displayName = educator ? "Ms Tan" : "Student";
+    const projectRows = educator ? [...projects, independent] : projects;
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     page.setDefaultTimeout(5000);
     const errors = [];
@@ -128,7 +135,7 @@ try {
         listReads++;
         if (holdPublication) await publicationGate;
         return route.fulfill({
-          json: { items: revoked ? projects.slice(1) : projects, nextCursor: null },
+          json: { items: revoked ? projectRows.slice(1) : projectRows, nextCursor: null },
         });
       }
       if (path === "/api/v1/classes" && classFailure) return route.fulfill({ status: 503 });
@@ -205,7 +212,24 @@ try {
       return route.fulfill({ status: 404 });
     });
     const cards = page.locator(educator ? ".sp-teacher-card" : ".sp-student-card");
+    async function assertCurrentCreatorLinks() {
+      const obsolete = await page
+        .locator("a[href], form[action]")
+        .evaluateAll((elements) =>
+          elements
+            .map((element) => element.getAttribute("href") ?? element.getAttribute("action"))
+            .filter(
+              (href) =>
+                href &&
+                /^\/(classes|review|publish|new-project)(?:\/|$)/.test(
+                  new URL(href, location.origin).pathname,
+                ),
+            ),
+        );
+      assert.deepEqual(obsolete, [], "Creator UI must not link to retired screens");
+    }
     async function capture(name) {
+      if (!educator) await assertCurrentCreatorLinks();
       const visibleCards = await cards.all();
       assert.ok(visibleCards.length);
       const creation = page.getByRole("link", { name: /^\+?\s*new project$/i });
@@ -233,9 +257,25 @@ try {
             0,
           );
         }
+        if (name === "creator-published") {
+          const descriptions = await page
+            .locator(".sp-student-card--published .sp-card-description")
+            .evaluateAll((nodes) =>
+              nodes.map((node) => ({
+                height: node.getBoundingClientRect().height,
+                lineHeight: parseFloat(getComputedStyle(node).lineHeight),
+              })),
+            );
+          assert.ok(descriptions.length > 0);
+          assert.ok(
+            descriptions.every((row) => row.height <= row.lineHeight * 2 + 1),
+            `Published descriptions exceed two lines at ${width}`,
+          );
+        }
         await page.screenshot({
           path: `../../.artifacts/dashboard-check/${name}-${width}.png`,
           fullPage: true,
+          timeout: 30_000,
         });
       }
       await page.setViewportSize({ width: 1440, height: 900 });
@@ -256,7 +296,7 @@ try {
         })
         .waitFor();
       await cards.filter({ hasText: titles[1] }).waitFor();
-      assert.equal(await cards.count(), projects.length);
+      assert.equal(await cards.count(), projectRows.length);
       const first = await cards.nth(0).boundingBox();
       const second = await cards.nth(1).boundingBox();
       assert.ok(first && second);
@@ -308,8 +348,12 @@ try {
         await page.getByText(titles[0], { exact: true }).waitFor();
         assert.equal(await page.getByText(titles[1], { exact: true }).count(), 0);
         await search.fill("");
-        await page.getByRole("button", { name: "View Details" }).first().click();
-        await page.getByRole("heading", { name: "Project Details", exact: true }).waitFor();
+        await cards
+          .filter({ hasText: independent.title })
+          .getByRole("button", { name: "View Details" })
+          .click();
+        await page.getByRole("heading", { name: independent.title, level: 1 }).waitFor();
+        await page.getByText("Independent project", { exact: true }).waitFor();
         await page.getByRole("button", { name: "Close project details" }).click();
       } else {
         await page.getByText(titles[0], { exact: true }).waitFor();
@@ -358,6 +402,7 @@ try {
         const details = page.getByRole("dialog", { name: "Project details", exact: true });
         await page.getByRole("button", { name: "View details", exact: true }).first().click();
         await details.waitFor();
+        await assertCurrentCreatorLinks();
         assert.equal(
           await details.getByRole("button", { name: "Publish", exact: true }).count(),
           0,
@@ -424,6 +469,32 @@ try {
         const linkField = page.getByRole("textbox", { name: "Share your project" });
         assert.equal(await linkField.inputValue(), `https://spatia.example/p/${publicationId}`);
         assert.equal(await linkField.getAttribute("readonly"), "");
+        await page.getByRole("button", { name: /^Show QR code for / }).click();
+        const qrPixels = await page
+          .getByRole("dialog", { name: "QR code", exact: true })
+          .getByRole("img")
+          .evaluate(async (svg) => {
+            const size = svg.viewBox.baseVal.width * 6;
+            const image = new Image();
+            image.src =
+              "data:image/svg+xml;charset=utf-8," +
+              encodeURIComponent(new XMLSerializer().serializeToString(svg));
+            await image.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = canvas.height = size;
+            const context = canvas.getContext("2d");
+            context.drawImage(image, 0, 0, size, size);
+            return { size, data: Array.from(context.getImageData(0, 0, size, size).data) };
+          });
+        assert.equal(
+          jsQR(new Uint8ClampedArray(qrPixels.data), qrPixels.size, qrPixels.size)?.data,
+          await linkField.inputValue(),
+        );
+        await page.keyboard.press("Escape");
+        await page
+          .getByRole("dialog", { name: "QR code", exact: true })
+          .waitFor({ state: "hidden" });
+
         await page.context().grantPermissions([], { origin });
         const shareCard = page.locator(".sp-student-card--published");
         const shareHeight = (await shareCard.boundingBox()).height;
@@ -572,6 +643,7 @@ try {
         await page.screenshot({
           path: `../../.artifacts/dashboard-check/${role}-${width}.png`,
           fullPage: true,
+          timeout: 30_000,
         });
       }
       assert.deepEqual(errors, []);
