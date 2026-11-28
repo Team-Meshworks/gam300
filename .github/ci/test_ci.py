@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from browser_matrix import HERE, changed_paths, plan
-from server_shard import trx_display_name
+from server_shard import timing_group, trx_display_name
 from sharding import balance
 
 
@@ -121,6 +121,13 @@ class CiSelectionTests(unittest.TestCase):
         for shard in shards:
             self.assertEqual(sum(serial.get(name, 0) for name in shard), 9)
             self.assertEqual(sum(weights[name] for name in shard), 30)
+
+    def test_only_registered_browser_cases_leave_their_class_group(self):
+        serial = {"Rooms.Move": 43, "Rooms.Reopen": 36, "Other": 10}
+        groups = [timing_group("Rooms", name, serial) for name in ("Move", "Reopen", "New", "Api")]
+        self.assertEqual(groups, ["Rooms.Move", "Rooms.Reopen", "Rooms", "Rooms"])
+        self.assertEqual(timing_group("Other", "Move", serial), "Other")
+        self.assertEqual(timing_group("NewClass", "Reopen", serial), "NewClass")
 
 
 class RepositorySelectionTests(unittest.TestCase):
