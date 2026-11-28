@@ -459,6 +459,8 @@
   display: none;
 }
 .sp-account-type-icon {
+  order: 1;
+  margin-inline-start: auto;
   width: 18px;
   height: 18px;
   flex-shrink: 0;
@@ -470,6 +472,9 @@
 }
 .sp-account-type-icon path {
   stroke: var(--account-surface);
+}
+.sp-account-type-select:has(> .sp-override) .sp-account-type-icon {
+  visibility: hidden;
 }
 .sp-account-type-select > .sp-override {
   position: absolute;
@@ -520,6 +525,7 @@
   gap: 16px;
 }
 .sp-account-notes {
+  position: relative;
   display: grid;
   align-items: center;
   min-width: 0;
@@ -528,8 +534,10 @@
 .sp-account-notes > * {
   grid-area: 1 / 1;
 }
-.sp-account-notes .sp-hint {
+.sp-account-notes .sp-hint,
+.sp-account-notes .sp-account-error {
   font-size: 12px;
+  font-weight: 400;
   line-height: 18px;
 }
 .sp-account-note-copy.is-imported {
@@ -561,8 +569,6 @@
 .sp-account-notes .sp-account-error {
   margin: 0;
   color: var(--account-error);
-  font-size: 12px;
-  line-height: 18px;
 }
 .sp-csv-help {
   position: relative;
@@ -585,14 +591,21 @@
   text-decoration: none;
   white-space: nowrap;
 }
+.sp-account-dialog .sp-login-download {
+  color: var(--sp-focus, #85582f);
+}
 .sp-account-dialog .sp-csv-action:hover:not(:disabled) {
   background: transparent;
   color: var(--account-ink);
   text-decoration: none;
 }
+.sp-account-dialog .sp-login-download:hover:not(:disabled) {
+  color: color-mix(in srgb, var(--sp-focus, #85582f), black var(--sp-hover-strength, 8%));
+}
 .sp-account-dialog .sp-csv-action > svg {
   width: 16px;
   height: 16px;
+  translate: 0 -1px;
 }
 .sp-csv-tooltip {
   position: absolute;
@@ -646,7 +659,7 @@
 .sp-dialog .sp-button--danger {
   color: var(--directory-danger-ink);
   border-color: var(--directory-danger-border);
-  background: var(--directory-danger-surface);
+  background: var(--sp-danger-surface);
 }
 
 /* Match the approved organisation overview without changing the separate organisation detail screen */
@@ -695,10 +708,6 @@
 }
 .sp-directory--administration .sp-organization-overview-toolbar > .sp-button {
   margin-inline-start: auto;
-  min-height: 36px;
-  padding: 6px 14px;
-  font-size: 13px;
-  line-height: 20px;
 }
 .sp-directory--administration .sp-organization-card {
   background: var(--admin-organisation-card-paper);
@@ -1457,9 +1466,6 @@
   margin-top: 8px;
 }
 
-.sp-dialog.sp-account-confirmation {
-  width: min(400px, calc(100% - 32px));
-}
 .sp-directory--administration:has(> .sp-organization-detail),
 .sp-directory--administration.sp-organization-overview {
   flex: 1;
@@ -2030,4 +2036,23 @@
   align-self: start;
   font-size: 14px;
   line-height: 20px;
+}
+
+.sp-account-notes > .sp-csv-summary {
+  color: var(--account-error);
+  position: absolute;
+  inset-inline: 0;
+  align-self: center;
+  max-height: 100%;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+
+.sp-account-file-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 20px;
 }

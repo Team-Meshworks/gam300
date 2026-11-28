@@ -220,7 +220,7 @@ public static partial class AssetAdministrationEndpoints
         // Tags repeat as one value each, so names may contain any character a tag allows
         if (query.Any(pair => pair.Key == "tags"
                 ? pair.Value.Count is < 1 or > AssetTags.MaxPerAsset
-                : pair.Value.Count != 1 || pair.Key is not ("name" or "kind" or "category" or "displayName" or "replaces")))
+                : pair.Value.Count != 1 || pair.Key is not ("name" or "kind" or "category" or "displayName" or "replaces" or "match")))
         {
             return Invalid(context);
         }
@@ -233,6 +233,9 @@ public static partial class AssetAdministrationEndpoints
         var kind = query["kind"].ToString();
         var category = query.TryGetValue("category", out var raw) ? raw.ToString() : null;
         var displayName = query.TryGetValue("displayName", out var label) ? label.ToString() : null;
+        var matchActive = query.ContainsKey("match");
+        if (matchActive && (query["match"] != "active" || query.ContainsKey("replaces")))
+            return Invalid(context);
         Guid? replaces = null;
         if (query.TryGetValue("replaces", out var previous))
         {
@@ -273,7 +276,7 @@ public static partial class AssetAdministrationEndpoints
             return denied;
 
         // Validation or storage unavailability leaves no approved entry and must remain retryable to the client
-        var result = await service.SubmitAsync(name, kind, category, buffer.ToArray(), actor, metadata, token, displayName, tags);
+        var result = await service.SubmitAsync(name, kind, category, buffer.ToArray(), actor, metadata, token, displayName, tags, matchActive);
         if (await RecheckAdministratorAsync(context, access, token) is { } changed)
             return changed;
 
