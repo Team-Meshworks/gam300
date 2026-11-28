@@ -117,7 +117,10 @@ try {
   await page.getByRole("button", { name: "Set as starting view", exact: true }).click();
   await page.getByText("Starting view saved. Undo is available.", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Go to view", exact: true }).click();
-  const saved = await project.waitForDocument((doc) => doc.scenes[0]?.viewpoints?.length === 2);
+  const saveStatus = page.getByText("Saved", { exact: true });
+  await saveStatus.waitFor();
+  const saved = project.document();
+  assert.equal(saved.scenes[0].viewpoints.length, 2);
   assert.equal(saved.scenes[0].viewpoints[0].name, "Browser view");
   assert.deepEqual(saved.scenes[0].startCamera, saved.scenes[0].viewpoints[1].camera);
   await page.getByRole("button", { name: "Reorder View 2", exact: true }).press("ArrowUp");
@@ -182,7 +185,7 @@ try {
     numbered.scenes[0].viewpoints.map((entry) => entry.name),
     ["View 3", "View 2", "View 4"],
   );
-  await page.getByText("Saved", { exact: true }).waitFor();
+  await saveStatus.waitFor();
   const persisted = project.document();
   await page.reload();
   await openSavedProject(page);
