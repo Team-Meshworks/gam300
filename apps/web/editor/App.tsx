@@ -1,3 +1,4 @@
+import { useEffectEvent } from "react";
 import { environmentObject } from "../shared/project/selection-transform";
 import { AudioLibrary, type AudioLibraryMode } from "./ui/AudioLibrary";
 import { ExhibitPopups } from "./ui/ExhibitPopups";
@@ -60,6 +61,7 @@ const EMPTY_HOTSPOTS: readonly ProjectHotspot[] = Object.freeze([]);
 export type ServerEditorSession = {
   assets: readonly CatalogueAsset[];
   selectionAssets: readonly CatalogueAsset[];
+  refreshCatalogue?: () => Promise<void>;
   store: ReturnType<typeof createDocumentStore>;
   title: string;
   dirty: boolean;
@@ -75,6 +77,7 @@ export type ServerEditorSession = {
   publishLabel?: "Request approval" | "Awaiting approval" | "Publish";
   publishDisabled?: boolean;
   importFile: (file: File) => Promise<void>;
+  recoverImport?: () => void;
 };
 
 function countSceneRules(
@@ -229,6 +232,12 @@ export function App({
   const [status, setStatus] = useState<ViewportStatus>("loading");
   const [attempt, setAttempt] = useState(0);
   const [audioLibrary, setAudioLibrary] = useState<AudioLibraryMode | null>(null);
+  const refreshLibrary = useEffectEvent(() => {
+    void server.refreshCatalogue?.();
+  });
+  useEffect(() => {
+    if (previewPicker || audioLibrary || contentEdit) refreshLibrary();
+  }, [previewPicker, audioLibrary, contentEdit]);
   const placementVersion = useRef(0);
   const pendingPlacement = useRef<{
     assetId: string;
@@ -872,7 +881,7 @@ export function App({
           }}
           scenes={
             <Scenes
-              key={`${loadGeneration}:${activeSceneId}:${projectScene?.name}`}
+              key={loadGeneration}
               scenes={project?.scenes ?? []}
               activeSceneId={activeSceneId}
               assets={selectionAssets}
@@ -1176,13 +1185,15 @@ export function App({
             <>
               {captured && <span className="crosshair" aria-hidden="true" />}
               <p className="walk-hint">
-                {visitor
-                  ? captured
-                    ? "Preview mode \u00b7 Left click to interact \u00b7 Hold Alt for the mouse \u00b7 Esc to stop"
-                    : `Preview mode \u00b7 ${canCapture ? "Click the scene" : "Drag"} to look around \u00b7 WASD to walk \u00b7 Space to jump`
-                  : captured
-                    ? "Click selects what's under the + \u00b7 Hold the click to carry it, scroll to push or pull \u00b7 Hold right click to turn it \u00b7 Hold Alt for the mouse \u00b7 Esc to stop"
-                    : `${canCapture ? "Click the scene" : "Drag"} to look around \u00b7 WASD to walk \u00b7 Space to jump, double tap to fly \u00b7 C to go down`}
+                {mobileDevice && !visitor
+                  ? "Use Move and Look to explore · Tap an object to select · Jump twice to fly"
+                  : visitor
+                    ? captured
+                      ? "Preview mode \u00b7 Left click to interact \u00b7 Hold Alt for the mouse \u00b7 Esc to stop"
+                      : `Preview mode \u00b7 ${canCapture ? "Click the scene" : "Drag"} to look around \u00b7 WASD to walk \u00b7 Space to jump`
+                    : captured
+                      ? "Click selects what's under the + \u00b7 Hold the click to carry it, scroll to push or pull \u00b7 Hold right click to turn it \u00b7 Hold Alt for the mouse \u00b7 Esc to stop"
+                      : `${canCapture ? "Click the scene" : "Drag"} to look around \u00b7 WASD to walk \u00b7 Space to jump, double tap to fly \u00b7 C to go down`}
               </p>
             </>
           )}
