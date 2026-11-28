@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 
 const domTests = [
+  "editor/audio/ui-sounds.test.ts",
   "editor/controls/fpsControls.test.ts",
   "editor/ui/blocked-storage.test.ts",
   "editor/graphics/display-content.test.ts",

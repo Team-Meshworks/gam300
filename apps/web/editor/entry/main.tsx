@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { config } from "@fortawesome/fontawesome-svg-core";
 import "../../shared/ui/foundation.css";
 import "./entry.css";
-import { preloadUiSounds } from "../audio/ui-sounds";
+import { playUiSoundOnArrival, preloadUiSounds } from "../audio/ui-sounds";
 import { LandingPage } from "./LandingPage";
 import { LoginPage } from "./LoginPage";
 import { HomePage } from "../home/HomePage";
@@ -21,6 +21,8 @@ document.title = home
     ? "Log in · Spatia"
     : "Spatia · Interactive learning";
 if (login) preloadUiSounds("goingBack");
+// A Creator's publish leaves for Home at once, so its success sound plays here
+playUiSoundOnArrival();
 createRoot(root).render(
   <StrictMode>
     {home ? <HomePage /> : login ? <LoginPage siteRoot={siteRoot} /> : <LandingPage />}
