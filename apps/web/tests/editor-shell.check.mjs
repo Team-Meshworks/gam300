@@ -52,6 +52,18 @@ async function addAsset(page, name, position) {
   await stage.waitFor({ state: "hidden" });
 }
 
+async function doubleTap(page, button) {
+  // The new row can occupy the previous Add button's position. Let that gesture end
+  // so Chrome does not count the first tap on the row as the third tap on the controls.
+  await page.waitForTimeout(600);
+  await button.tap({ trial: true });
+  const box = await button.boundingBox();
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.touchscreen.tap(x, y);
+  await page.touchscreen.tap(x, y);
+}
+
 async function checkMobileEditorControls(browser, origin, viewports) {
   for (const viewport of viewports) {
     const page = await browser.newPage({
@@ -207,9 +219,7 @@ async function checkMobileEditorControls(browser, origin, viewports) {
       await page.getByRole("button", { name: "+ Add Scene", exact: true }).tap();
       await project.waitForDocument((doc) => doc.scenes.length === 2);
       const sceneName = page.getByRole("textbox", { name: "Scene name", exact: true });
-      await page.getByRole("button", { name: "2. Scene 2", exact: true }).tap();
-      if (!(await sceneName.isVisible()))
-        await page.getByRole("button", { name: "2. Scene 2", exact: true }).tap();
+      await doubleTap(page, page.getByRole("button", { name: "2. Scene 2", exact: true }));
       await sceneName.fill("Mobile room");
       await sceneName.press("Enter");
       await page.getByRole("button", { name: "Delete scene Mobile room", exact: true }).tap();
@@ -224,8 +234,7 @@ async function checkMobileEditorControls(browser, origin, viewports) {
       await page.getByRole("button", { name: "+ Add View", exact: true }).tap();
       const addedView = page.locator(".saved-view-name").last();
       const viewName = page.getByRole("textbox", { name: "View name", exact: true });
-      await addedView.tap();
-      if (!(await viewName.isVisible())) await addedView.tap();
+      await doubleTap(page, addedView);
       await viewName.fill("Mobile view");
       await viewName.press("Enter");
       await page
