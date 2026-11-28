@@ -26,9 +26,9 @@ static_checks() {
 
 unit_tests() {
   local reporters=(--reporter=default --reporter=junit --outputFile=test-results/unit.xml)
-  if [[ ${UNIT_FILES:-[]} == '[]' ]]; then
+  if [[ ${UNIT_FILES:-null} == null ]]; then
     npm run test:unit -- "${reporters[@]}"
-  else
+  elif [[ $UNIT_FILES != '[]' ]]; then
     local files
     mapfile -t files < <(jq -r '.[]' <<< "$UNIT_FILES")
     npm exec -- vitest related --run --passWithNoTests=false "${files[@]}" "${reporters[@]}"
