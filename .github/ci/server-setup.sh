@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-(
-  dotnet restore tests/Spatia.Server.Tests.csproj --locked-mode
-  dotnet build tests/Spatia.Server.Tests.csproj -c Release --no-restore
-) &
-build=$!
+dotnet restore tests/Spatia.Server.Tests.csproj --locked-mode &
+restore=$!
 
 (
   cd ../web
@@ -22,7 +19,11 @@ web=$!
 proxy=$!
 
 failed=0
-for pid in "$build" "$web" "$proxy"; do
+for pid in "$restore" "$web" "$proxy"; do
   wait "$pid" || failed=1
 done
-exit "$failed"
+if ((failed)); then exit 1; fi
+
+# MSBuild packages the GLB validator from the web install when it evaluates the project.
+dotnet build tests/Spatia.Server.Tests.csproj -c Release --no-restore
+node tests/bin/Release/net10.0/tools/validate-intake.mjs < ../../assets/source/stands-displays/display-cube-v1.glb

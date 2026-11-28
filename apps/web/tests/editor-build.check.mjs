@@ -86,12 +86,21 @@ try {
   const snowglobe = await snowglobeResponse;
   assert.ok(snowglobe.ok(), "The selected manifest snowglobe loads on demand");
   assert.equal(await page.locator(".object-row").count(), 1);
-  const chunks = await page.evaluate(() =>
-    performance
+  const chunks = await page.evaluate(() => {
+    const scripts = performance
       .getEntriesByType("resource")
-      .filter((entry) => new URL(entry.name).pathname.endsWith(".js"))
-      .map((entry) => ({ file: new URL(entry.name).pathname, bytes: entry.decodedBodySize })),
-  );
+      .filter((entry) => new URL(entry.name).pathname.endsWith(".js"));
+    return Promise.all(
+      scripts.map(async (entry) => {
+        const file = new URL(entry.name).pathname;
+        if (entry.decodedBodySize > 0) return { file, bytes: entry.decodedBodySize };
+        // A cancelled preview-worker request can report zero bytes for a nonempty chunk.
+        const response = await fetch(entry.name);
+        if (!response.ok) throw new Error(`Could not load ${file} (HTTP ${response.status})`);
+        return { file, bytes: (await response.arrayBuffer()).byteLength };
+      }),
+    );
+  });
   for (const request of [core, renderer]) {
     const path = new URL(request.url()).pathname;
     assert.ok(
