@@ -186,22 +186,21 @@ it("reorders views in one undo step and preserves the order through recovery and
   expect(views(restored).map((v) => v.name)).toEqual(["C", "A", "B"]);
 });
 
-it("initializes a default from the scene camera once without recreating deleted or undone views", () => {
+it("keeps the original scene camera after deleting its last saved view and reloading", () => {
   const store = setup();
   const original = store.getSnapshot().project!.scenes[0]!.startCamera;
-  expect(store.initializeDefaultViewpoint().ok).toBe(true);
-  expect(views(store)).toHaveLength(1);
-  expect(views(store)[0]!.name).toBe("Default View");
-  expect(views(store)[0]!.camera).toEqual(original);
+  store.addViewpoint("Default View", original);
   const id = views(store)[0]!.id;
-  store.initializeDefaultViewpoint();
-  expect(views(store)).toHaveLength(1);
   store.deleteViewpoint(id);
-  store.initializeDefaultViewpoint();
-  expect(views(store)).toHaveLength(0);
-  store.undo();
-  expect(views(store)[0]!.id).toBe(id);
-  store.undo();
-  store.initializeDefaultViewpoint();
-  expect(views(store)).toHaveLength(0);
+  const json = serializeProject(store.getSnapshot().project, kinds);
+  expect(json.ok).toBe(true);
+  if (!json.ok) return;
+  const restored = setup();
+  expect(restored.loadProject(json.value, kinds, store.getRecoveryHistory()).ok).toBe(true);
+  expect(views(restored)).toHaveLength(0);
+  expect(restored.getSnapshot().project!.scenes[0]!.startCamera).toEqual(original);
+  restored.undo();
+  expect(views(restored)[0]!.id).toBe(id);
+  restored.undo();
+  expect(views(restored)).toHaveLength(0);
 });

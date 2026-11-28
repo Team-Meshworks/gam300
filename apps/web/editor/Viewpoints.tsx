@@ -4,7 +4,7 @@ import "./saved-views.css";
 import { Icon } from "@iconify/react/offline";
 import trashIcon from "@iconify-icons/ant-design/delete-outlined";
 import { getStartingView } from "../shared/project/starting-view";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import type { NamedViewpoint, CameraPose } from "../shared/project/project-types";
 import { playUiSound } from "./audio/ui-sounds";
 import type { createDocumentStore } from "./document-store";
@@ -23,9 +23,6 @@ export function Viewpoints({
   disabled: boolean;
   store: ReturnType<typeof createDocumentStore>;
 }) {
-  useEffect(() => {
-    if (!disabled && camera) store.initializeDefaultViewpoint();
-  }, [disabled, camera, store]);
   const [selected, setSelected] = useState("");
   const [editing, setEditing] = useState<string | null>(null);
   const [name, setName] = useState("");

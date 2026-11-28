@@ -32,7 +32,9 @@ try {
   await page.goto(project.url);
   await page.getByRole("status").filter({ hasText: "Scene ready" }).waitFor();
   await page.getByRole("button", { name: "Saved views", exact: true }).click();
-  await page.getByRole("button", { name: "1. Default View", exact: true }).dblclick();
+  await page.getByText("No saved views yet.", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "+ Add View", exact: true }).click();
+  await page.getByRole("button", { name: "1. View 1", exact: true }).dblclick();
   await page.getByLabel("View name", { exact: true }).fill("First arrival");
   await page.getByLabel("View name", { exact: true }).press("Enter");
   await page.getByRole("button", { name: "1. First arrival", exact: true }).waitFor();
@@ -80,7 +82,9 @@ try {
   if (process.env.SPATIA_SCENES_SCREENSHOT)
     await page.locator(".scenes-shell").screenshot({ path: process.env.SPATIA_SCENES_SCREENSHOT });
   await page.getByRole("button", { name: "Saved views", exact: true }).click();
-  await page.getByRole("button", { name: "1. Default View", exact: true }).dblclick();
+  await page.getByText("No saved views yet.", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "+ Add View", exact: true }).click();
+  await page.getByRole("button", { name: "1. View 1", exact: true }).dblclick();
   await page.getByLabel("View name", { exact: true }).fill("Second arrival");
   await page.getByLabel("View name", { exact: true }).press("Enter");
   await page.getByRole("button", { name: "1. Second arrival", exact: true }).waitFor();

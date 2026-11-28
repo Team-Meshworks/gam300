@@ -33,7 +33,9 @@ try {
   const views = page.getByRole("heading", { name: "Saved Views", exact: true });
   await views.waitFor();
   const add = page.getByRole("button", { name: "+ Add View", exact: true });
-  const first = page.getByRole("button", { name: "1. Default View", exact: true });
+  await page.getByText("No saved views yet.", { exact: true }).waitFor();
+  await add.click();
+  const first = page.getByRole("button", { name: "1. View 1", exact: true });
   await first.waitFor();
   const card = page.locator(".saved-view-card").first();
   const restingFill = await card.evaluate((element) => getComputedStyle(element).backgroundColor);
@@ -103,6 +105,12 @@ try {
     .waitFor();
   await name.fill("Browser view");
   await name.press("Enter");
+  // Save a different camera pose so a starting view can be identified after reload.
+  await page.locator(".viewport-stage").hover();
+  await page.mouse.wheel(0, -320);
+  await page.evaluate(
+    () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+  );
   await add.click();
   const second = page.getByRole("button", { name: "2. View 2", exact: true });
   await second.click();
