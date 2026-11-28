@@ -5,8 +5,12 @@ export type NewAccount = {
   initialPassword: string;
 };
 
-function parseRows(text: string, separator: string): string[][] {
-  const rows: string[][] = [];
+type CsvRow = { line: number; values: string[] };
+
+function parseRows(text: string, separator: string, firstLine: number): CsvRow[] {
+  const rows: CsvRow[] = [];
+  let line = firstLine;
+  let startLine = line;
   let row: string[] = [],
     field = "",
     quoted = false,
@@ -23,7 +27,10 @@ function parseRows(text: string, separator: string): string[][] {
           quoted = false;
           closed = true;
         }
-      } else field += char;
+      } else {
+        if (char === "\n" || (char === "\r" && text[i + 1] !== "\n")) line++;
+        field += char;
+      }
     } else if (char === '"' && !field.trim() && !closed) {
       quoted = true;
       field = "";
@@ -32,7 +39,8 @@ function parseRows(text: string, separator: string): string[][] {
       field = "";
       closed = false;
       if (char !== separator) {
-        rows.push(row);
+        if (row.some(Boolean)) rows.push({ line: startLine, values: row });
+        startLine = ++line;
         row = [];
         if (char === "\r" && text[i + 1] === "\n") i++;
       }
@@ -98,8 +106,9 @@ export async function readAccountCsv(file: File): Promise<string> {
 
 export type SkippedRow = { row: number; reason: string };
 export function importAccounts(text: string, role: NewAccount["role"], skipped?: SkippedRow[]) {
-  text = text.replace(/^\uFEFF/, "").trimStart();
-  const directive = /^sep=([,;\t|])(?:\r\n|\r|\n)/i.exec(text);
+  text = text.replace(/^\uFEFF/, "");
+  const directive = /^\s*sep=([,;\t|])(?:\r\n|\r|\n)/i.exec(text);
+  const firstLine = 1 + (directive?.[0].match(/\r\n|\r|\n/g)?.length ?? 0);
   if (directive) text = text.slice(directive[0].length);
   const normalize = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, "");
   const isName = (value: string) =>
@@ -108,11 +117,11 @@ export function importAccounts(text: string, role: NewAccount["role"], skipped?:
     );
   const isDob = (value: string) =>
     ["dob", "dateofbirth", "birthdate", "birthday"].includes(normalize(value));
-  let rows: string[][] | undefined;
+  let rows: CsvRow[] | undefined;
   for (const separator of directive ? [directive[1]!] : [",", ";", "\t", "|"]) {
     try {
-      const candidate = parseRows(text, separator);
-      if (candidate[0]?.some(isName) && candidate[0]?.some(isDob)) {
+      const candidate = parseRows(text, separator, firstLine);
+      if (candidate[0]?.values.some(isName) && candidate[0]?.values.some(isDob)) {
         rows = candidate;
         break;
       }
@@ -122,7 +131,7 @@ export function importAccounts(text: string, role: NewAccount["role"], skipped?:
   }
   if (!rows)
     throw new Error("Include a Name column and a DOB or Date of Birth column in a valid CSV.");
-  const headers = rows.shift()!;
+  const headers = rows.shift()!.values;
   if (headers.filter(isName).length !== 1 || headers.filter(isDob).length !== 1)
     throw new Error("Use only one Name column and one DOB column.");
   const isRole = (value: string) => ["accounttype", "role"].includes(normalize(value));
@@ -131,12 +140,10 @@ export function importAccounts(text: string, role: NewAccount["role"], skipped?:
   const roleIndex = headers.findIndex(isRole);
   const nameIndex = headers.findIndex(isName),
     dobIndex = headers.findIndex(isDob);
-  const count = rows.filter((row) => row.some(Boolean)).length;
-  if (!count || count > 200) throw new Error("Upload between 1 and 200 accounts at a time.");
+  if (!rows.length || rows.length > 200)
+    throw new Error("Upload between 1 and 200 accounts at a time.");
   const usernames = new Set<string>();
-  return rows.flatMap((values, index) => {
-    if (!values.some(Boolean)) return [];
-    const row = index + (directive ? 3 : 2);
+  return rows.flatMap(({ line: row, values }) => {
     const fail = (reason: string) => {
       if (!skipped) throw new Error(`Row ${row}: ${reason}`);
       skipped.push({ row, reason });
