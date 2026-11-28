@@ -79,8 +79,10 @@ public sealed class ProductionRoomBrowserTests
         var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
         using var manifest = JsonDocument.Parse(
             typeof(ProjectDocumentService).Assembly.GetManifestResourceStream("Spatia.Assets.Manifest")!);
+        var isRoomScenario = scenario == "rooms";
+        string[] roomAssetIds = isRoomScenario ? ["test-room-v1", "test-room-module-v1"] : ["test-room-v1"];
 
-        foreach (var id in new[] { "test-room-v1", "test-room-module-v1" })
+        foreach (var id in roomAssetIds)
         {
             var entry = manifest.RootElement.GetProperty("assets").EnumerateArray()
                 .Single(asset => asset.GetProperty("assetId").GetString() == id);
@@ -89,16 +91,25 @@ public sealed class ProductionRoomBrowserTests
         }
 
         var environment = await ApproveAsync(fixture, "environment", bytes, hash);
-        var model = await ApproveAsync(fixture, "model", bytes, hash);
+        AssetAdministrationRecord model;
+        Guid? audioId = null;
+
+        if (isRoomScenario)
+        {
+            model = await ApproveAsync(fixture, "model", bytes, hash);
+        }
+        else
+        {
+            var crateBytes = await File.ReadAllBytesAsync(Path.GetFullPath(
+                "../../../../../../assets/delivery/test-crate.glb", AppContext.BaseDirectory));
+            model = await ApproveAsync(fixture, "model", crateBytes, Convert.ToHexStringLower(SHA256.HashData(crateBytes)), "Approved sample crate.glb");
+            var audioBytes = await File.ReadAllBytesAsync(Path.GetFullPath(
+                "../../../../../../assets/delivery/audio/calm-piano.m4a", AppContext.BaseDirectory));
+            var audio = await ApproveAsync(fixture, "audio", audioBytes, Convert.ToHexStringLower(SHA256.HashData(audioBytes)));
+            audioId = audio.Id;
+        }
 
         await Assert.That(environment.Id).IsNotEqualTo(model.Id);
-
-        var crateBytes = await File.ReadAllBytesAsync(Path.GetFullPath(
-            "../../../../../../assets/delivery/test-crate.glb", AppContext.BaseDirectory));
-        var crate = await ApproveAsync(fixture, "model", crateBytes, Convert.ToHexStringLower(SHA256.HashData(crateBytes)), "Approved sample crate.glb");
-        var audioBytes = await File.ReadAllBytesAsync(Path.GetFullPath(
-            "../../../../../../assets/delivery/audio/calm-piano.m4a", AppContext.BaseDirectory));
-        var audio = await ApproveAsync(fixture, "audio", audioBytes, Convert.ToHexStringLower(SHA256.HashData(audioBytes)));
 
         using (var logout = await AuthTestRequests.PostAsync(fixture, "/api/v1/auth/logout", null))
         {
@@ -131,24 +142,13 @@ public sealed class ProductionRoomBrowserTests
             new
             {
                 operationId = Guid.NewGuid(),
-                title = "Production adjoining rooms",
+                title = isRoomScenario ? "Production adjoining rooms" : "Production asset authoring",
                 environmentAssetId = environment.Id.ToString()
             });
 
         await Assert.That(created.StatusCode).IsEqualTo(HttpStatusCode.Created);
 
         var projectId = (await created.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("projectId").GetGuid();
-        using var authoring = await AuthTestRequests.PostAsync(fixture, "/api/v1/projects/",
-            new
-            {
-                operationId = Guid.NewGuid(),
-                title = "Production asset authoring",
-                environmentAssetId = environment.Id.ToString()
-            });
-
-        await Assert.That(authoring.StatusCode).IsEqualTo(HttpStatusCode.Created);
-
-        var authoringId = (await authoring.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("projectId").GetGuid();
         Console.WriteLine($"Account, asset and project seeding: {setup.ElapsedMilliseconds} ms");
 
         var serverDirectory = Path.GetFullPath("../../../../", AppContext.BaseDirectory);
@@ -167,7 +167,7 @@ public sealed class ProductionRoomBrowserTests
             model.Id.ToString("D"),
             editor.DirectoryPath,
             artifactDirectory,
-            JsonSerializer.Serialize(new { projectId = authoringId, crateId = crate.Id, audioId = audio.Id })
+            JsonSerializer.Serialize(isRoomScenario ? null : new { projectId, crateId = model.Id, audioId })
         ];
 
         await RunBrowserScenarioAsync(serverDirectory, artifactDirectory, arguments, scenario, successMessage);
