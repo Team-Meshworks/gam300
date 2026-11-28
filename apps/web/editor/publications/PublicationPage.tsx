@@ -10,6 +10,7 @@ import { isRecord, readField } from "../../shared/project/validation-helpers";
 import { Button } from "../../shared/ui/Button";
 import { Select } from "../../shared/ui/Select";
 import { SearchField } from "../../shared/ui/SearchField";
+import { playUiSound } from "../audio/ui-sounds";
 import { PublishStatus } from "./PublishStatus";
 import { PublicationShare } from "./PublicationShare";
 import { PublicationAccess } from "./PublicationAccess";
@@ -337,6 +338,7 @@ export function PublicationPage({
         setAck(receipt);
         setShareAvailable(true);
         setPhase("success");
+        playUiSound("publish");
         return;
       }
     }
