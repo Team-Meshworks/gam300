@@ -14,7 +14,10 @@ public sealed class BrowserEditorBuild
 
     public static BrowserEditorBuild ForTestRun => Shared.Value;
     public string DirectoryPath => _output.FullName;
-    public Task<string> LargestModelJson { get; }
+    public Task<string> LargestModelJson
+    {
+        get;
+    }
     public Task Ready => LargestModelJson;
 
     private async Task<string> BuildAsync()
