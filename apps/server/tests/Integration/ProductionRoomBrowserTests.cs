@@ -19,6 +19,7 @@ public sealed class ProductionRoomBrowserTests
     [Test]
     public async Task Browser_ApprovedStarterRoomMovesAndReopensThroughProductionApi()
     {
+        var setup = Stopwatch.StartNew();
         await using var fixture = await HttpsApplicationFixture.CreateAsync(map: app =>
         {
             var directory = Path.Combine(app.Configuration["DataProtection:KeyDirectory"]!, "production-editor-static");
@@ -51,6 +52,8 @@ public sealed class ProductionRoomBrowserTests
                 .AllowAnonymous();
         }, environmentName: "Production");
 
+        Console.WriteLine($"PostgreSQL and HTTPS startup: {setup.ElapsedMilliseconds} ms");
+        setup.Restart();
         var administrator = await fixture.CreateAccountAsync(ApplicationRoles.Administrator);
         var adminName = await AuthTestRequests.UserNameAsync(fixture, administrator);
 
@@ -139,6 +142,7 @@ public sealed class ProductionRoomBrowserTests
         await Assert.That(authoring.StatusCode).IsEqualTo(HttpStatusCode.Created);
 
         var authoringId = (await authoring.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("projectId").GetGuid();
+        Console.WriteLine($"Account, asset and project seeding: {setup.ElapsedMilliseconds} ms");
 
         var serverDirectory = Path.GetFullPath("../../../../", AppContext.BaseDirectory);
         var editorDirectory = Path.Combine(fixture.KeyDirectory, "production-editor-static");
@@ -203,6 +207,7 @@ public sealed class ProductionRoomBrowserTests
 
         var browserOutput = await output;
         var browserError = await error;
+        Console.Write(browserOutput);
         await File.WriteAllTextAsync(Path.Combine(artifactDirectory, scenario + "-stdout.log"), browserOutput);
         await File.WriteAllTextAsync(Path.Combine(artifactDirectory, scenario + "-stderr.log"), browserError);
 
