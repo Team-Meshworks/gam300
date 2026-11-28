@@ -78,5 +78,13 @@ it("turns by drag distance while the Look thumb stays within its rim", () => {
   expect(controls.setLook).toHaveBeenLastCalledWith(120, 15);
   pointer(button, "pointerup", 150, 50);
   expect(offset(thumb)).toEqual([0, 0]);
+
+  thumbSize = 60;
+  pointer(button, "pointerdown", 50, 50);
+  pointer(button, "pointermove", 0, 50);
+  expect(offset(thumb)).toEqual([-20, 0]);
+  expect(controls.setLook).toHaveBeenLastCalledWith(-75, 0);
+  pointer(button, "pointerup", 0, 50);
+  expect(offset(thumb)).toEqual([0, 0]);
   expect(controls.setMove).not.toHaveBeenCalled();
 });
