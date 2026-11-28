@@ -5,13 +5,8 @@ import { blankProject, serveProject, openSavedProject } from "./authoring-projec
 import { checkDisplayPlacementCancellation } from "./display-placement-cancellation.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 import * as THREE from "three";
-
-const editorUrl = process.argv[2] ?? "http://127.0.0.1:5173/";
-const browser = await launchBrowser({
-  target: editorUrl,
-  args: ["--enable-unsafe-swiftshader"],
-});
 
 // No more move buttons, so nudge through the Position panel then go back to the tree
 async function nudge(page, name, axis, metres) {
@@ -57,13 +52,8 @@ async function addAsset(page, name, position) {
   await stage.waitFor({ state: "hidden" });
 }
 
-async function checkMobileEditorControls(browser, origin) {
-  for (const viewport of [
-    { width: 390, height: 844 },
-    { width: 844, height: 390 },
-    { width: 768, height: 1024 },
-    { width: 1024, height: 768 },
-  ]) {
+async function checkMobileEditorControls(browser, origin, viewports) {
+  for (const viewport of viewports) {
     const page = await browser.newPage({
       viewport,
       hasTouch: true,
@@ -484,7 +474,7 @@ async function checkMobileEditorControls(browser, origin) {
   }
 }
 
-try {
+async function checkDesktopEditorControls(browser, editorUrl) {
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 }, hasTouch: true });
   const pageErrors = [];
   const consoleErrors = [];
@@ -1507,10 +1497,38 @@ try {
   assert.equal(await asset.isDisabled(), true);
   assert.deepEqual(pageErrors, [], "No uncaught page errors in any flow");
   await checkDisplayPlacementCancellation(browser, editorUrl);
-  await checkMobileEditorControls(browser, editorUrl);
   console.log(
     "PASS: placement, hotspot, preview keyboard activation, single-pointer movement, cancellation, hierarchy, room occlusion, project loading, undo/redo, keyboard, resizing, retry and WebGL fallback",
   );
+}
+
+const { values, positionals } = parseArgs({
+  options: { suite: { type: "string" } },
+  allowPositionals: true,
+});
+const [editorUrl = "http://127.0.0.1:5173/"] = positionals;
+const browser = await launchBrowser({ target: editorUrl, args: ["--enable-unsafe-swiftshader"] });
+try {
+  const suites = {
+    desktop: () => checkDesktopEditorControls(browser, editorUrl),
+    phone: () =>
+      checkMobileEditorControls(browser, editorUrl, [
+        { width: 390, height: 844 },
+        { width: 844, height: 390 },
+      ]),
+    tablet: () =>
+      checkMobileEditorControls(browser, editorUrl, [
+        { width: 768, height: 1024 },
+        { width: 1024, height: 768 },
+      ]),
+  };
+  if (values.suite === undefined) {
+    for (const run of Object.values(suites)) await run();
+  } else {
+    if (!Object.hasOwn(suites, values.suite))
+      throw new Error(`Unknown editor suite: ${values.suite}`);
+    await suites[values.suite]();
+  }
 } finally {
   await browser.close();
 }
