@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { buildBrowserEditor } from "./build-browser-editor.mjs";
 import { launchBrowser } from "../../web/tests/browser-security.mjs";
 import { placeAtRoomCenter } from "../../web/tests/placement-fixture.mjs";
 
@@ -15,6 +15,7 @@ const [
   artifactDirectory,
   authoringJson,
   scenario = "all",
+  editorBuild,
 ] = process.argv.slice(2);
 const authoring = JSON.parse(authoringJson);
 const target = new URL(origin);
@@ -25,16 +26,10 @@ assert.ok(
 );
 assert.ok(["rooms", "authoring", "all"].includes(scenario));
 await mkdir(artifactDirectory, { recursive: true });
-// Both scenarios exercise the same production build in the fixture's private directory.
-if (scenario !== "authoring") {
+// Use the process-shared build when prepared; standalone room checks build their own.
+if (scenario !== "authoring" && editorBuild !== "prepared") {
   console.time("Production editor build");
-  const webRoot = fileURLToPath(new URL("../../web/", import.meta.url)).replaceAll("\\", "/");
-  const { build } = await import("../../web/node_modules/vite/dist/node/index.js");
-  await build({
-    configFile: webRoot + "vite.config.ts",
-    logLevel: "silent",
-    build: { write: true, outDir: editorDirectory, emptyOutDir: false },
-  });
+  await buildBrowserEditor(editorDirectory);
   console.timeEnd("Production editor build");
 }
 console.time(`${scenario} Chrome startup`);

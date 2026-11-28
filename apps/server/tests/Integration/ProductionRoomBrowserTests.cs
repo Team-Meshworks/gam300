@@ -17,13 +17,20 @@ namespace Spatia.Server.Tests;
 public sealed class ProductionRoomBrowserTests
 {
     [Test]
-    public async Task Browser_ApprovedStarterRoomMovesAndReopensThroughProductionApi()
+    public Task Browser_ApprovedStarterRoomMovesAndReopensThroughProductionApi() =>
+        RunScenarioAsync("rooms", "production adjoining room saved and reopened");
+
+    [Test]
+    public Task Browser_ApprovedAssetsCanBePlacedReopenedAndPlayedThroughProductionApi() =>
+        RunScenarioAsync("authoring", "production new project Add, reopen, drag and retained spatial audio playback passed");
+
+    private static async Task RunScenarioAsync(string scenario, string successMessage)
     {
+        var editor = BrowserEditorBuild.ForTestRun;
         var setup = Stopwatch.StartNew();
         await using var fixture = await HttpsApplicationFixture.CreateAsync(map: app =>
         {
-            var directory = Path.Combine(app.Configuration["DataProtection:KeyDirectory"]!, "production-editor-static");
-            Directory.CreateDirectory(directory);
+            var directory = editor.DirectoryPath;
             var files = new PhysicalFileProvider(directory);
             app.Lifetime.ApplicationStopped.Register(files.Dispose);
             var contentTypes = new FileExtensionContentTypeProvider();
@@ -145,7 +152,9 @@ public sealed class ProductionRoomBrowserTests
         Console.WriteLine($"Account, asset and project seeding: {setup.ElapsedMilliseconds} ms");
 
         var serverDirectory = Path.GetFullPath("../../../../", AppContext.BaseDirectory);
-        var editorDirectory = Path.Combine(fixture.KeyDirectory, "production-editor-static");
+        setup.Restart();
+        await editor.Ready;
+        Console.WriteLine($"Waiting for the production editor build: {setup.ElapsedMilliseconds} ms");
         var artifactDirectory = Path.Combine(
             serverDirectory, ".artifacts", "production-room-browser", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(artifactDirectory);
@@ -156,16 +165,12 @@ public sealed class ProductionRoomBrowserTests
             projectId.ToString("D"),
             environment.Id.ToString("D"),
             model.Id.ToString("D"),
-            editorDirectory,
+            editor.DirectoryPath,
             artifactDirectory,
             JsonSerializer.Serialize(new { projectId = authoringId, crateId = crate.Id, audioId = audio.Id })
         ];
 
-        // The rooms scenario builds the editor. Reuse it for authoring, with a fresh browser and deadline.
-        await RunBrowserScenarioAsync(serverDirectory, artifactDirectory, arguments,
-            "rooms", "production adjoining room saved and reopened");
-        await RunBrowserScenarioAsync(serverDirectory, artifactDirectory, arguments,
-            "authoring", "production new project Add, reopen, drag and retained spatial audio playback passed");
+        await RunBrowserScenarioAsync(serverDirectory, artifactDirectory, arguments, scenario, successMessage);
         Console.WriteLine("Production room browser evidence: " + artifactDirectory);
     }
 
@@ -186,6 +191,7 @@ public sealed class ProductionRoomBrowserTests
             start.ArgumentList.Add(argument);
 
         start.ArgumentList.Add(scenario);
+        start.ArgumentList.Add("prepared");
         using var process = Process.Start(start)
             ?? throw new InvalidOperationException("Could not start the production room browser check.");
         var output = process.StandardOutput.ReadToEndAsync();
