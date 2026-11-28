@@ -315,6 +315,21 @@ try {
         }));`,
     });
   });
+  // Record each sound that really starts, and on which page, across the redirect to Home
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function () {
+      const name = new URL(this.src).pathname
+        .split("/")
+        .pop()
+        .replace(/-[\w-]{8}\.wav$/, ".wav");
+      return play.call(this).then(() => {
+        const heard = JSON.parse(sessionStorage.getItem("sounds") ?? "[]");
+        heard.push(`${location.pathname} ${name}`);
+        sessionStorage.setItem("sounds", JSON.stringify(heard));
+      });
+    };
+  });
   // Finish the preceding storage-failure scenario before testing a fresh modal
   page.once("dialog", (dialog) => dialog.accept());
   await page.goto(`${origin}/publish?projectId=${projectId}`);
@@ -329,6 +344,14 @@ try {
     blockedSuccess,
     false,
     "A verified publication must not trigger an unsaved-work prompt",
+  );
+  // The popup leaves at once, so Home plays the success sound after arriving, and only once
+  await page.waitForFunction(() => sessionStorage.getItem("sounds") !== null);
+  await page.waitForTimeout(300);
+  assert.deepEqual(
+    await page.evaluate(() => JSON.parse(sessionStorage.getItem("sounds"))),
+    ["/home publish-success.wav"],
+    "A Creator's publish plays its success sound on Home",
   );
   console.log(
     "Publication screen checks passed: saved revision, audience, uncertain retry, acknowledgement, permission and conflict.",

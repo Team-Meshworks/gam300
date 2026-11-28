@@ -10,7 +10,7 @@ import { isRecord, readField } from "../../shared/project/validation-helpers";
 import { Button } from "../../shared/ui/Button";
 import { Select } from "../../shared/ui/Select";
 import { SearchField } from "../../shared/ui/SearchField";
-import { playUiSound } from "../audio/ui-sounds";
+import { leaveWithUiSoundOnArrival, playUiSound } from "../audio/ui-sounds";
 import { PublishStatus } from "./PublishStatus";
 import { PublicationShare } from "./PublicationShare";
 import { PublicationAccess } from "./PublicationAccess";
@@ -273,7 +273,7 @@ export function PublicationPage({
   useEffect(() => {
     // Wait for the pending navigation guard to clean up before leaving with a verified receipt
     if (phase === "success" && ack && session.role === "Creator" && modal)
-      location.assign("/home?tab=published");
+      leaveWithUiSoundOnArrival("publish", "/home?tab=published");
   }, [phase, ack, session.role, modal]);
 
   const visibleViewers = viewers.filter(
@@ -338,7 +338,8 @@ export function PublicationPage({
         setAck(receipt);
         setShareAvailable(true);
         setPhase("success");
-        playUiSound("publish");
+        // A Creator's popup leaves for Home straight away, so Home plays the sound instead
+        if (!(session.role === "Creator" && modal)) playUiSound("publish");
         return;
       }
     }
