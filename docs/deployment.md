@@ -197,6 +197,8 @@ optional route and any nested fixture paths. List a nested fixture under every g
 Leave shared infrastructure and inputs also consumed by C# outside those lists so that CI runs
 the full suites for those changes. CI assigns the longest commands first to the least-loaded of six runners.
 Player walking runs independently from the preview parity checks. Locally, `npm run test:player-parity` runs both.
+CI schedules the desktop, phone and tablet editor checks separately. `npm run test:browser`
+runs all three, including both orientations on each mobile device.
 Each group retains logs, screenshots and measured durations in `browser-seconds.tsv`.
 Update the catalog with representative full-run timings when the workload changes.
 
