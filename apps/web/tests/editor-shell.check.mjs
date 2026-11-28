@@ -699,12 +699,15 @@ try {
   await page.getByRole("button", { name: "Scenes", exact: true }).click();
   assert.equal(await (await sceneNameInput(page)).inputValue(), emptyFixture.scenes[0].name);
   await page.getByRole("button", { name: "Saved views", exact: true }).click();
-  await page.getByRole("button", { name: "1. Default View", exact: true }).dblclick();
+  await page.getByText("No saved views yet.", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "+ Add View", exact: true }).click();
+  await page.getByRole("button", { name: "1. View 1", exact: true }).dblclick();
   await page.getByLabel("View name").fill("Uncommitted view draft");
   await openDocument(emptyFixture);
   await page.getByRole("button", { name: "Saved views", exact: true }).click();
   assert.equal(await page.getByLabel("View name").count(), 0);
-  await page.getByRole("button", { name: "1. Default View", exact: true }).waitFor();
+  await page.getByText("No saved views yet.", { exact: true }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Undo", exact: true }).isDisabled(), true);
   await page.getByRole("button", { name: "Scene tree", exact: true }).click();
   const placementBox = await stage.boundingBox();
   const placementPose = fixture.scenes[0].startCamera;
