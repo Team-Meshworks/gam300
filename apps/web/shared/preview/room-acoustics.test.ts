@@ -92,15 +92,14 @@ function fakeContext() {
 function setup(listenerAt: Vector3) {
   const context = fakeContext();
   const input = new FakeGain();
-  const listener = new Object3D() as unknown as AudioListener;
-  Object.assign(listener, { context, getInput: () => input });
-  (listener as unknown as Object3D).position.copy(listenerAt);
-  const acoustics = createRoomAcoustics(listener);
+  const listener = Object.assign(new Object3D(), { context, getInput: () => input });
+  listener.position.copy(listenerAt);
+  const acoustics = createRoomAcoustics(listener as unknown as AudioListener);
   const source = (at: Vector3) => {
     // Mirrors Three's PositionalAudio graph: source -> filters -> panner -> gain (volume) -> listener
     const origin = new FakeNode();
     const owner = new Object3D();
-    const panner = new FakePanner(owner, listener as unknown as Object3D);
+    const panner = new FakePanner(owner, listener);
     const gain = new FakeGain();
     panner.connect(gain);
     gain.connect(input);
@@ -132,7 +131,7 @@ function setup(listenerAt: Vector3) {
     context.nodes
       .filter((node): node is FakeGain => node instanceof FakeGain && node.connections.has(input))
       .map((node) => node.gain.value);
-  return { acoustics, source, wets, context, bus, input };
+  return { acoustics, listener, source, wets, bus, input };
 }
 
 function room(x = 0) {
@@ -154,23 +153,25 @@ function room(x = 0) {
 }
 
 describe("room acoustics", () => {
-  it("leaves a source in the listener's room open", () => {
-    const { acoustics, source } = setup(new Vector3(-2, 0.9, 0));
-    acoustics.setRooms([room()]);
-    const { lowpass, occlusion } = source(new Vector3(2, 0, 2));
-    acoustics.update(0.016);
-    expect(occlusion.gain.value).toBe(OPEN.gain);
-    expect(lowpass.frequency.value).toBe(OPEN.cutoff);
-  });
-
-  it("muffles a neighbour behind a solid shared wall as one barrier", () => {
+  it("muffles only the source behind a shared wall and clears it when it moves inside", () => {
     const { acoustics, source } = setup(new Vector3(0, 0.9, 3));
     acoustics.setRooms([room(), room(10)]);
-    const { lowpass, occlusion, send } = source(new Vector3(10, 0.5, 3));
+    const { sound, lowpass, occlusion, send } = source(new Vector3(10, 0.5, 3));
+    const nearby = source(new Vector3(2, 0, 2));
     acoustics.update(0.016);
+    expect(nearby.occlusion.gain.value).toBe(OPEN.gain);
+    expect(nearby.lowpass.frequency.value).toBe(OPEN.cutoff);
     expect(occlusion.gain.value).toBe(ONE_WALL.gain);
     expect(lowpass.frequency.value).toBe(ONE_WALL.cutoff);
-    expect(send.gain.value).toBeGreaterThan(0.25);
+    const muffledSend = send.gain.value;
+    expect(muffledSend).toBeGreaterThan(0.25);
+
+    sound.position.set(2, 0.5, 3);
+    acoustics.update(0.2);
+    expect(occlusion.gain.value).toBe(OPEN.gain);
+    expect(lowpass.frequency.value).toBe(OPEN.cutoff);
+    expect(send.gain.value).toBeGreaterThan(0);
+    expect(muffledSend).toBeGreaterThan(send.gain.value);
   });
 
   it("lets sound through a connecting doorway", () => {
@@ -192,31 +193,6 @@ describe("room acoustics", () => {
     expect(occlusion.gain.value).toBe(MANY_WALLS.gain);
   });
 
-  it("re-checks occlusion as the source moves", () => {
-    const { acoustics, source } = setup(new Vector3(0, 0.9, 3));
-    acoustics.setRooms([room(), room(10)]);
-    const { sound, occlusion } = source(new Vector3(10, 0.5, 3));
-    acoustics.update(0.016);
-    (sound as unknown as Object3D).position.set(2, 0.5, 3);
-    acoustics.update(0.2);
-    expect(occlusion.gain.value).toBe(OPEN.gain);
-  });
-
-  it("enables only the listener room's reverb and none outdoors", () => {
-    const inside = setup(new Vector3(0, 0.9, 0));
-    inside.acoustics.setRooms([room()]);
-    inside.acoustics.update(0.016);
-    // A bare 10 x 10 x 3 m gallery is a medium room at its emptiest
-    const levels = inside.wets().filter((wet) => wet > 0);
-    expect(levels).toHaveLength(1);
-    expect(levels[0]).toBeCloseTo(REVERB_BUCKETS[1].wet * EMPTY_WET);
-
-    const outside = setup(new Vector3(50, 0.9, 0));
-    outside.acoustics.setRooms([room()]);
-    outside.acoustics.update(0.016);
-    expect(outside.wets().every((wet) => wet === 0)).toBe(true);
-  });
-
   it("silences a source's reverb along with its dry signal at zero volume", () => {
     const { acoustics, source, bus, input } = setup(new Vector3(-3, 0.9, 0));
     acoustics.setRooms([room()]);
@@ -228,26 +204,27 @@ describe("room acoustics", () => {
     expect(level(origin, bus())).toBe(0);
   });
 
-  it("lowers what feeds the reverb with distance inside one room", () => {
-    // Same room, no walls between, and the listener's room reverb stays fixed
-    const { acoustics, source, bus, input, wets } = setup(new Vector3(-4, 0.9, 0));
+  it("attenuates distant sound without muffling it or changing the room's reverb", () => {
+    const { acoustics, source, bus, wets } = setup(new Vector3(-4, 0.9, 0));
     acoustics.setRooms([room()]);
-    const near = source(new Vector3(-0.5, 0.9, 0));
-    const far = source(new Vector3(4, 0.9, 0));
+    const { sound, origin, gain, occlusion } = source(new Vector3(-0.5, 0.9, 0));
     acoustics.update(0.016);
-    const roomReverb = wets().filter((wet) => wet > 0);
-    expect(near.occlusion.gain.value).toBe(OPEN.gain);
-    expect(far.occlusion.gain.value).toBe(OPEN.gain);
-    const nearWet = level(near.origin, bus());
-    const farWet = level(far.origin, bus());
+    expect(occlusion.gain.value).toBe(OPEN.gain);
+    const roomReverb = wets();
+    const nearWet = level(origin, bus());
+    const nearDry = level(origin, gain);
+
+    sound.position.set(4, 0.9, 0);
+    acoustics.update(0.6);
+    expect(occlusion.gain.value).toBe(OPEN.gain);
+    const farWet = level(origin, bus());
     expect(farWet).toBeLessThan(nearWet);
-    // The send follows the dry signal's distance rolloff exactly
-    expect(farWet / nearWet).toBeCloseTo(level(far.origin, input) / level(near.origin, input));
-    expect(wets().filter((wet) => wet > 0)).toEqual(roomReverb);
+    expect(farWet / nearWet).toBeCloseTo(level(origin, gain) / nearDry);
+    expect(wets()).toEqual(roomReverb);
   });
 
   // The same 10 m room yawed 45°, with the rotation authored on the root, on a child, or in the vertices
-  const rotated = (where: "root" | "child" | "baked") => () => {
+  function rotatedRoom(where: "root" | "child" | "baked") {
     const root = room();
     if (where === "root") root.rotation.y = Math.PI / 4;
     else {
@@ -267,22 +244,20 @@ describe("room acoustics", () => {
     }
     root.updateWorldMatrix(true, true);
     return root;
-  };
+  }
   it.each(["root", "child", "baked"] as const)(
     "keeps a room rotated on its %s inside its walls",
     (where) => {
-      const rotatedRoom = rotated(where);
       // (6, 1, 6) lies 8.5 m along the room's local axis, beyond its 5 m wall
-      const beyond = setup(new Vector3(6, 1, 6));
-      beyond.acoustics.setRooms([rotatedRoom()]);
-      beyond.acoustics.update(0.016);
-      expect(beyond.wets().every((wet) => wet === 0)).toBe(true);
+      const { acoustics, listener, wets } = setup(new Vector3(6, 1, 6));
+      acoustics.setRooms([rotatedRoom(where)]);
+      acoustics.update(0.016);
+      expect(wets().every((wet) => wet === 0)).toBe(true);
 
       // Inside, it rings exactly like the same room unrotated
-      const inside = setup(new Vector3(2, 1, 2));
-      inside.acoustics.setRooms([rotatedRoom()]);
-      inside.acoustics.update(0.016);
-      const levels = inside.wets().filter((wet) => wet > 0);
+      listener.position.set(2, 1, 2);
+      acoustics.update(0.016);
+      const levels = wets().filter((wet) => wet > 0);
       expect(levels).toHaveLength(1);
       expect(levels[0]).toBeCloseTo(REVERB_BUCKETS[1].wet * EMPTY_WET);
     },
@@ -296,7 +271,7 @@ describe("room acoustics", () => {
     );
     detailed.updateWorldMatrix(true, true);
     const { acoustics, wets } = setup(new Vector3(0, 1, 0));
-    expect(() => acoustics.setRooms([detailed])).not.toThrow();
+    acoustics.setRooms([detailed]);
     acoustics.update(0.016);
     expect(wets().filter((wet) => wet > 0)).toHaveLength(1);
   });
@@ -317,17 +292,17 @@ describe("room acoustics", () => {
     gallery.rotation.y = MathUtils.degToRad(22.4);
     gallery.updateWorldMatrix(true, true);
     const at = (x: number, z: number) => new Vector3(x, 1, z).applyMatrix4(gallery.matrixWorld);
+    const { acoustics, listener, wets } = setup(new Vector3());
+    acoustics.setRooms([gallery]);
     for (const end of [-19, 19]) {
       // 20 cm outside the long wall near each end
-      const outside = setup(at(end, 2.7));
-      outside.acoustics.setRooms([gallery]);
-      outside.acoustics.update(0.016);
-      expect(outside.wets().every((wet) => wet === 0)).toBe(true);
+      listener.position.copy(at(end, 2.7));
+      acoustics.update(0.016);
+      expect(wets().every((wet) => wet === 0)).toBe(true);
       // and just inside it, the room rings
-      const inside = setup(at(end, 2.2));
-      inside.acoustics.setRooms([gallery]);
-      inside.acoustics.update(0.016);
-      expect(inside.wets().some((wet) => wet > 0)).toBe(true);
+      listener.position.copy(at(end, 2.2));
+      acoustics.update(0.016);
+      expect(wets().some((wet) => wet > 0)).toBe(true);
     }
   });
 
@@ -390,15 +365,22 @@ describe("room acoustics", () => {
     expect(reverbFor(5000, 1).bucket).toBe(REVERB_BUCKETS.length - 1);
   });
 
-  it("dries the listener's room out as furniture is added", () => {
-    const { acoustics, wets } = setup(new Vector3(0, 0.9, 0));
+  it("reduces room reverb when furnished and switches it off when the listener leaves", () => {
+    const { acoustics, listener, wets } = setup(new Vector3(0, 0.9, 0));
     acoustics.setRooms([room()]);
     acoustics.update(0.016);
-    const [emptyLevel] = wets().filter((wet) => wet > 0);
+    const empty = wets().filter((wet) => wet > 0);
+    expect(empty).toHaveLength(1);
+    expect(empty[0]).toBeCloseTo(REVERB_BUCKETS[1].wet * EMPTY_WET);
+
     acoustics.setProps([prop(0, 0, 8)]);
     acoustics.update(0.016);
-    const [furnishedLevel] = wets().filter((wet) => wet > 0);
-    expect(emptyLevel).toBeGreaterThan(furnishedLevel!);
-    expect(wets().filter((wet) => wet > 0)).toHaveLength(1);
+    const furnished = wets().filter((wet) => wet > 0);
+    expect(furnished).toHaveLength(1);
+    expect(furnished[0]).toBeLessThan(empty[0]!);
+
+    listener.position.set(50, 0.9, 0);
+    acoustics.update(0.016);
+    expect(wets().every((wet) => wet === 0)).toBe(true);
   });
 });
