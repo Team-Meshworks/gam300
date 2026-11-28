@@ -1428,6 +1428,13 @@ export function createDocumentStore(assets: readonly CatalogueAsset[]) {
         clearEdit();
       }
     },
+    updateCatalogue(next: readonly CatalogueAsset[]) {
+      assets = next;
+      projectAssets = new Map([
+        ...projectAssets,
+        ...next.map((asset) => [asset.id, asset.kind] as const),
+      ]);
+    },
     getSnapshot: () => snapshot,
     getRecoveryHistory() {
       if (state.project === null) return undefined;
