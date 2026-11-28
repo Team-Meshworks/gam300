@@ -27,7 +27,7 @@ assert.ok(["rooms", "authoring", "all"].includes(scenario));
 await mkdir(artifactDirectory, { recursive: true });
 // Both scenarios exercise the same production build in the fixture's private directory.
 if (scenario !== "authoring") {
-  console.log("Building the production editor");
+  console.time("Production editor build");
   const webRoot = fileURLToPath(new URL("../../web/", import.meta.url)).replaceAll("\\", "/");
   const { build } = await import("../../web/node_modules/vite/dist/node/index.js");
   await build({
@@ -35,12 +35,15 @@ if (scenario !== "authoring") {
     logLevel: "silent",
     build: { write: true, outDir: editorDirectory, emptyOutDir: false },
   });
+  console.timeEnd("Production editor build");
 }
+console.time(`${scenario} Chrome startup`);
 const browser = await launchBrowser({
   target: origin,
   args: ["--enable-unsafe-swiftshader"],
   verificationOutput: "stdout",
 });
+console.timeEnd(`${scenario} Chrome startup`);
 const contexts = [];
 let page;
 const errors = [];
@@ -48,6 +51,7 @@ const failedResponses = [];
 const consoleErrors = [];
 
 async function openEditor(id = projectId) {
+  console.time("Fresh context and login");
   const context = await browser.newContext({
     ignoreHTTPSErrors: true,
     viewport: { width: 1440, height: 1024 },
@@ -89,10 +93,13 @@ async function openEditor(id = projectId) {
   });
   assert.equal(session.status, 200);
   assert.equal(session.value.developmentAssetsAllowed, false);
+  console.timeEnd("Fresh context and login");
+  console.time("Load editor and scene");
   await next.goto(`${origin}/?projectId=${encodeURIComponent(id)}`);
   await next.getByRole("status").filter({ hasText: "Scene ready" }).waitFor();
   const chooser = next.getByRole("button", { name: "Close base model chooser", exact: true });
   if (await chooser.isVisible()) await chooser.click();
+  console.timeEnd("Load editor and scene");
   return next;
 }
 
@@ -329,9 +336,11 @@ async function checkAssetAuthoring() {
 }
 
 try {
+  console.time(`${scenario} browser interactions`);
   if (scenario !== "authoring") await checkRooms();
   if (scenario !== "rooms") await checkAssetAuthoring();
   assert.deepEqual(errors, []);
+  console.timeEnd(`${scenario} browser interactions`);
 } catch (error) {
   if (page && !page.isClosed()) {
     console.error(
