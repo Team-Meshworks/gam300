@@ -7,6 +7,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:manageSpaceActivity="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"
         android:supportsRtl="true">
 
         <!-- Matched against the site's /.well-known/assetlinks.json to hide the URL bar -->
@@ -43,6 +44,16 @@
                     android:port="${port}"
                     android:scheme="https" />
             </intent-filter>
+        </activity>
+
+        <!-- LauncherActivity adds a site settings shortcut to this on start, and crashes without it;
+             "Manage storage" in Android's app info opens the site's data in Chrome through it too -->
+        <activity
+            android:name="com.google.androidbrowserhelper.trusted.ManageDataLauncherActivity"
+            android:exported="false">
+            <meta-data
+                android:name="android.support.customtabs.trusted.MANAGE_SPACE_URL"
+                android:value="${launchUrl}" />
         </activity>
     </application>
 
