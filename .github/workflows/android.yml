@@ -3,13 +3,13 @@ name: Android APK
 # Builds the Spatia Trusted Web Activity. The APK opens the deployed site, so it only needs
 # rebuilding when the Android project, the site it points at or the signing key changes.
 #
-# Pull requests build both sites debug-signed with no secrets. Pushes to main/dev and manual runs
-# build release-signed in the android-release environment, whose secrets only main and dev can use.
+# Pull requests build both sites debug-signed with no secrets. Pushes to main/dev and manual runs on
+# main/dev build release-signed in the android-release environment, whose secrets only they can use.
 on:
   workflow_dispatch:
     inputs:
       site:
-        description: "Site (branch: production on main, development on dev)"
+        description: "Site (branch: production on main, development on dev). Runs only on main or dev"
         type: choice
         options: [branch, development, production]
         default: branch
@@ -60,9 +60,9 @@ jobs:
           echo "$RUNNER_TEMP/gradle-$GRADLE_VERSION/bin" >> "$GITHUB_PATH"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
 
-      - name: Build both sites
+      - name: Test and build both sites
         working-directory: apps/android
-        run: gradle --no-daemon assembleRelease -PspatiaHost="$HOST" -PspatiaPort="$DEVELOPMENT_PORT"
+        run: gradle --no-daemon testDevelopmentReleaseUnitTest testProductionReleaseUnitTest assembleRelease -PspatiaHost="$HOST" -PspatiaPort="$DEVELOPMENT_PORT"
 
       - name: Check addresses and debug signing
         run: |
@@ -80,10 +80,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Trusted code only: the environment's deployment branch policy limits it to main and dev
+  # Trusted code only. The job itself refuses any ref but main and dev, so a manual run from another
+  # branch never reaches the signing step; the environment's branch policy repeats that rule
   release:
     name: Build signed APK
-    if: github.event_name != 'pull_request'
+    if: >-
+      github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: android-release

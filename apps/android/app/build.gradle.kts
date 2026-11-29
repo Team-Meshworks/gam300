@@ -61,6 +61,10 @@ android {
         }
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -72,6 +76,7 @@ fun com.android.build.api.dsl.ApplicationProductFlavor.site(origin: String) {
     // Literal text, not a @string reference: Android passes a referenced meta-data value as an int
     // ID, and LauncherActivity reads DEFAULT_URL with getString, so it would get null
     manifestPlaceholders["launchUrl"] = "$origin/"
+    buildConfigField("String", "SITE_ORIGIN", "\"$origin\"")
     resValue(
         "string",
         "asset_statements",
@@ -81,4 +86,5 @@ fun com.android.build.api.dsl.ApplicationProductFlavor.site(origin: String) {
 
 dependencies {
     implementation("com.google.androidbrowserhelper:androidbrowserhelper:2.8.0")
+    testImplementation("junit:junit:4.13.2")
 }

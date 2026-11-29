@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
-        <activity android:name="com.google.androidbrowserhelper.trusted.LauncherActivity">
-            <!-- Development links, such as shared exhibitions, carry the port and open in the app -->
+        <activity
+            android:name="com.teammeshworks.spatia.LinkActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <!-- Development links, such as shared exhibitions, carry the port -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -34,7 +34,8 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- The link filter for shared Spatia links is in each flavor's manifest -->
+            <!-- No link filter here: LauncherActivity trusts any https link its own filters match,
+                 so links arrive through each flavor's LinkActivity, which checks the origin -->
         </activity>
 
         <!-- LauncherActivity adds a site settings shortcut to this on start, and crashes without it;
