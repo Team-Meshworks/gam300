@@ -112,6 +112,50 @@ async function saved() {
   );
 }
 
+// On a touch layout the conflict notice stays out of the way of authoring controls, but its
+// action must still be tappable above the scene canvas
+async function touchConflictScenario() {
+  const touch = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  try {
+    await touch.route("**/api/v1/**", api);
+    const editor = await touch.newPage();
+    editor.on("pageerror", (error) => errors.push(error.message));
+    await editor.goto(url);
+    await (await sceneNameInput(editor)).fill("Touch conflict edit");
+    await (await sceneNameInput(editor)).press("Enter");
+    const notice = editor.locator(".server-session-error");
+    const action = notice.getByRole("button", { name: "Load saved version", exact: true });
+    await action.waitFor();
+    if (
+      (await editor
+        .getByRole("button", { name: "Scenes", exact: true })
+        .getAttribute("aria-pressed")) === "true"
+    )
+      await editor.getByRole("button", { name: "Scenes", exact: true }).click();
+    const centre = (box) => [box.x + box.width / 2, box.y + box.height / 2];
+    const hit = (point) =>
+      editor.evaluate(([x, y]) => {
+        const element = document.elementFromPoint(x, y);
+        return {
+          action: element?.closest(".server-session-error button")?.textContent ?? null,
+          notice: Boolean(element?.closest(".server-session-error")),
+        };
+      }, point);
+    const [x, y] = centre(await action.boundingBox());
+    assert.deepEqual(await hit([x, y]), { action: "Load saved version", notice: true });
+    // The notice text still lets taps through to whatever lies under it
+    assert.equal((await hit(centre(await notice.getByRole("alert").boundingBox()))).notice, false);
+    await editor.touchscreen.tap(x, y);
+    await editor.getByRole("dialog", { name: "Load the saved version?" }).waitFor();
+  } finally {
+    await touch.close();
+  }
+}
+
 async function invalidateRecoveryRevision() {
   const key = ["account", alice, fixture.projectId];
   const update = (restored) =>
@@ -849,6 +893,7 @@ try {
   mode = "conflict";
   await edit("Conflicting local edit");
   await page.getByRole("alert").filter({ hasText: "Another revision" }).waitFor();
+  await touchConflictScenario();
   const attempts = writes.length;
   // Native export cancellation must not permit logout.
   await page.evaluate(() => {
@@ -861,13 +906,13 @@ try {
   await page.getByRole("dialog", { name: "Leave without saving?" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Exit", exact: true }).count(), 0);
   assert.equal(writes.length, attempts);
-  await page.getByRole("button", { name: "Export and Exit", exact: true }).click();
+  await page.getByRole("button", { name: "Export and exit", exact: true }).click();
   await page.getByRole("dialog").getByRole("alert").waitFor();
   assert.equal(account, alice);
   await page.getByRole("button", { name: /^(Cancel|Keep editing)$/ }).click();
   // A conflict offers the saved version from its alert rather than the project menu
   await page.getByRole("button", { name: "Load saved version", exact: true }).click();
-  const keepRecovery = page.getByRole("button", { name: "Keep Recovery and Load", exact: true });
+  const keepRecovery = page.getByRole("button", { name: "Load with backup", exact: true });
   await keepRecovery.click();
   await page.getByRole("dialog", { name: "Recover your changes?" }).waitFor();
   assert.equal(writes.length, attempts);
@@ -881,7 +926,7 @@ try {
   const loadDialog = page.getByRole("dialog", { name: "Load the saved version?" });
   await loadDialog.waitFor();
   assert.equal(await loadDialog.getByRole("button", { name: "Exit", exact: true }).count(), 0);
-  for (const name of ["Keep editing", "Export and Load", "Keep Recovery and Load"])
+  for (const name of ["Keep editing", "Export and load", "Load with backup"])
     await loadDialog.getByRole("button", { name, exact: true }).waitFor();
   await loadDialog.getByRole("button", { name: "Keep editing", exact: true }).click();
   await loadDialog.waitFor({ state: "hidden" });
@@ -938,7 +983,7 @@ try {
   assert.equal(writes.length, beforeStorageFailure);
   await page.getByRole("button", { name: "Leave editor", exact: true }).click();
   await page.getByRole("button", { name: "Exit", exact: true }).click();
-  await page.getByRole("button", { name: "Keep Recovery and Exit", exact: true }).click();
+  await page.getByRole("button", { name: "Leave with backup", exact: true }).click();
   await page.getByRole("dialog").getByRole("alert").waitFor();
   assert.equal(account, alice);
   await page.getByRole("button", { name: /^(Cancel|Keep editing)$/ }).click();

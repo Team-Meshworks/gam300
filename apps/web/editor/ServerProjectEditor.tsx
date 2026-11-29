@@ -1090,7 +1090,9 @@ function ServerProjectSession({
           busy={busy}
           title={
             backupConflict
-              ? "Save a copy before leaving?"
+              ? loadingSaved
+                ? "Save a copy before loading?"
+                : "Save a copy before leaving?"
               : unsaved
                 ? loadingSaved
                   ? "Load the saved version?"
@@ -1113,7 +1115,6 @@ function ServerProjectSession({
                 {" "}
                 <button
                   className="creator-recovery-export"
-                  aria-label={loadingSaved ? "Export and Load" : "Export and Exit"}
                   disabled={busy}
                   onClick={() => void leave("export")}
                 >
@@ -1134,15 +1135,6 @@ function ServerProjectSession({
               </button>
               <button
                 className="creator-recovery-primary-action"
-                aria-label={
-                  backupConflict
-                    ? "Export and Exit"
-                    : unsaved
-                      ? loadingSaved
-                        ? "Keep Recovery and Load"
-                        : "Keep Recovery and Exit"
-                      : undefined
-                }
                 disabled={busy}
                 onClick={() =>
                   void leave(backupConflict ? "export" : unsaved ? "recovery" : "save")
@@ -1151,7 +1143,9 @@ function ServerProjectSession({
                 {busy
                   ? "Please wait..."
                   : backupConflict
-                    ? "Export and exit"
+                    ? loadingSaved
+                      ? "Export and load"
+                      : "Export and exit"
                     : unsaved
                       ? loadingSaved
                         ? "Load with backup"
