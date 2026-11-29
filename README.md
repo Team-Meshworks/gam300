@@ -28,6 +28,12 @@ Students without programming or 3D software experience cannot create interactive
 4. When the saved revision is ready, publish it and select the accounts allowed to view it. Some assignments require educator approval first. Selected viewers must be active members of the same organisation and have changed their temporary passwords.
 5. Share the visitor link with those viewers. They sign in to explore the published space.
 
+## Android requirements
+
+The Android app needs Android 7.0 (API 24) or later, Chrome with WebGL 2, and an internet connection. It opens the deployed Spatia site. Editing projects and viewing published spaces require an account with access.
+
+Building the APK requires JDK 17, Android SDK platform 36, and Gradle 8.14. See the [Android README](apps/android/README.md) for build and signing details.
+
 ## Known limitations
 
 - Spatia is under active development. Authoring requires a provisioned account and permission to edit a project.

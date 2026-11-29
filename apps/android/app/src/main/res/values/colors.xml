@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Matches theme_color and background_color in the web manifest -->
+<resources>
+    <color name="theme">#1F1B17</color>
+    <color name="background">#FFFFFF</color>
+</resources>

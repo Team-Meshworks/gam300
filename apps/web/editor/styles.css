@@ -2324,6 +2324,14 @@ a {
   box-shadow: var(--shadow);
 }
 
+.server-session-error p {
+  margin: 0;
+}
+
+.server-session-error button {
+  margin-top: 0.75rem;
+}
+
 /* Keep search/reset within the existing picker rather than adding another control row */
 .asset-picker-reset {
   flex-shrink: 0;
@@ -3979,6 +3987,14 @@ dialog.sp-dialog.sp-display-dialog {
   .server-session-error {
     z-index: 0;
     pointer-events: none;
+  }
+  /* A notice with an action (Load saved version after a conflict) sits above the scene canvas so
+     the action can be tapped; only the button takes taps, the text still lets them through */
+  .server-session-error:has(> button) {
+    z-index: 21;
+  }
+  .server-session-error > button {
+    pointer-events: auto;
   }
 }
 
