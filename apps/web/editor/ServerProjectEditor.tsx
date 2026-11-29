@@ -62,7 +62,7 @@ type Active = {
 const saveErrors: Partial<Record<ServerSaveStatus, string>> = {
   failed: "Save failed. Your edits are still here. Retry or export a copy.",
   conflict:
-    "Another revision was saved. Export your edits or open the server version; nothing will be overwritten automatically.",
+    "Another revision was saved. Export your edits or load the saved version; nothing will be overwritten automatically.",
   invalid:
     "Save needs changes. Check your document and assets, then try again. Your edits are still here.",
   rejected:
@@ -863,6 +863,10 @@ function ServerProjectSession({
   const backupConflict =
     error.includes("browser backup changed in another tab") ||
     error.includes("Recovery changed in another tab");
+  // A 409 or rejected save stays paused, so a save on the way out cannot succeed: leaving goes
+  // straight to the backup and export choices. Other failures still retry the save on exit
+  const unsaved = Boolean(error) || status === "conflict" || status === "rejected";
+  const loadingSaved = departure === "reload";
   return (
     <div className="server-editor-shell">
       {active ? (
@@ -884,7 +888,6 @@ function ServerProjectSession({
             ...(pendingImportOwner === active
               ? { recoverImport: () => setImportRecovery(active) }
               : {}),
-            openServerVersion: () => requestDeparture("reload"),
             logout: () => requestDeparture("logout"),
             ...(!parseProgressContext(new URLSearchParams(location.search), projectId)
               ? {
@@ -1087,9 +1090,13 @@ function ServerProjectSession({
           busy={busy}
           title={
             backupConflict
-              ? "Save a copy before leaving?"
-              : error
-                ? "Leave without saving?"
+              ? loadingSaved
+                ? "Save a copy before loading?"
+                : "Save a copy before leaving?"
+              : unsaved
+                ? loadingSaved
+                  ? "Load the saved version?"
+                  : "Leave without saving?"
                 : "Are you sure?"
           }
           className="creator-recovery-dialog creator-exit-dialog"
@@ -1100,19 +1107,18 @@ function ServerProjectSession({
           <p role={error.startsWith("Work is not fully preserved;") ? "alert" : undefined}>
             {backupConflict
               ? "Another tab has a different backup. Export this version to keep your changes."
-              : error
+              : unsaved
                 ? "Your changes aren’t saved to the server. Keep a browser backup or"
                 : "Your project will be saved before you exit."}
-            {error && !backupConflict && (
+            {unsaved && !backupConflict && (
               <>
                 {" "}
                 <button
                   className="creator-recovery-export"
-                  aria-label="Export and Exit"
                   disabled={busy}
                   onClick={() => void leave("export")}
                 >
-                  Export and exit
+                  {loadingSaved ? "Export and load" : "Export and exit"}
                 </button>
               </>
             )}
@@ -1125,22 +1131,25 @@ function ServerProjectSession({
                 autoFocus
                 data-initial-focus
               >
-                {error ? "Keep editing" : "Cancel"}
+                {unsaved ? "Keep editing" : "Cancel"}
               </button>
               <button
                 className="creator-recovery-primary-action"
-                aria-label={
-                  backupConflict ? "Export and Exit" : error ? "Keep Recovery and Exit" : undefined
-                }
                 disabled={busy}
-                onClick={() => void leave(backupConflict ? "export" : error ? "recovery" : "save")}
+                onClick={() =>
+                  void leave(backupConflict ? "export" : unsaved ? "recovery" : "save")
+                }
               >
                 {busy
                   ? "Please wait..."
                   : backupConflict
-                    ? "Export and exit"
-                    : error
-                      ? "Leave with backup"
+                    ? loadingSaved
+                      ? "Export and load"
+                      : "Export and exit"
+                    : unsaved
+                      ? loadingSaved
+                        ? "Load with backup"
+                        : "Leave with backup"
                       : "Exit"}
               </button>
             </div>
@@ -1151,17 +1160,29 @@ function ServerProjectSession({
         </ChoiceDialog>
       )}
       {active && (error || saveError) && !candidate && !departure && !choosingBase && (
-        <p
+        <div
           className="server-session-error"
-          role="alert"
           data-export-notice={
             !saveError && error?.startsWith("Project download started.") ? "true" : undefined
           }
         >
-          {error}
-          {error && saveError && " "}
-          {saveError}
-        </p>
+          <p role="alert">
+            {error}
+            {error && saveError && " "}
+            {saveError}
+          </p>
+          {status === "conflict" && (
+            // Reloads from the server; unsaved edits are offered back as a recovery copy first
+            <button
+              type="button"
+              className="ui-button pill-button"
+              disabled={busy}
+              onClick={() => requestDeparture("reload")}
+            >
+              Load saved version
+            </button>
+          )}
+        </div>
       )}
     </div>
   );
