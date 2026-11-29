@@ -34,16 +34,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Spatia links, such as shared exhibitions, open in the app -->
-            <intent-filter android:autoVerify="true">
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:host="${host}"
-                    android:port="${port}"
-                    android:scheme="https" />
-            </intent-filter>
+            <!-- The link filter for shared Spatia links is in each flavor's manifest -->
         </activity>
 
         <!-- LauncherActivity adds a site settings shortcut to this on start, and crashes without it;

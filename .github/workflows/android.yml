@@ -2,13 +2,17 @@ name: Android APK
 
 # Builds the Spatia Trusted Web Activity. The APK opens the deployed site, so it only needs
 # rebuilding when the Android project, the site it points at or the signing key changes.
+#
+# Pull requests build both sites debug-signed with no secrets. Pushes to main/dev and manual runs
+# build release-signed in the android-release environment, whose secrets only main and dev can use.
 on:
   workflow_dispatch:
     inputs:
-      port:
-        description: "Site port: 8443 for development, 443 for production"
-        default: "8443"
-        required: true
+      site:
+        description: "Site (branch: production on main, development on dev)"
+        type: choice
+        options: [branch, development, production]
+        default: branch
   push:
     branches: [main, dev]
     paths:
@@ -29,20 +33,25 @@ concurrency:
   group: android-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  GRADLE_VERSION: 8.14.3
+  GRADLE_SHA256: bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531
+  HOST: team32.dp-ext8.com
+  DEVELOPMENT_PORT: "8443"
+
 jobs:
-  apk:
+  # Untrusted code: no secrets, debug key only, and a check that the debug key signed it
+  pull-request:
     name: Build APK
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    env:
-      GRADLE_VERSION: 8.14.3
-      GRADLE_SHA256: bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
-      # The runner image already has JDK 17 and the Android SDK; Gradle is fetched and verified
+      # The runner image already has JDK 17, the Android SDK and jq; Gradle is fetched and verified
       - name: Install Gradle
         run: |
           curl -fsSLo "$RUNNER_TEMP/gradle.zip" "https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip"
@@ -51,18 +60,79 @@ jobs:
           echo "$RUNNER_TEMP/gradle-$GRADLE_VERSION/bin" >> "$GITHUB_PATH"
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
 
-      # Without the key (forks, or before the secrets are set) the APK is debug-signed: it still
-      # works, but Android cannot verify it against assetlinks.json and shows a URL bar
+      - name: Build both sites
+        working-directory: apps/android
+        run: gradle --no-daemon assembleRelease -PspatiaHost="$HOST" -PspatiaPort="$DEVELOPMENT_PORT"
+
+      - name: Check addresses and debug signing
+        run: |
+          apks=apps/android/app/build/outputs/apk
+          mkdir "$RUNNER_TEMP/apk"
+          bash apps/android/check-apk.sh "$apks/development/release/app-development-release.apk" "https://$HOST:$DEVELOPMENT_PORT" debug
+          bash apps/android/check-apk.sh "$apks/production/release/app-production-release.apk" "https://$HOST" debug
+          cp "$apks/development/release/app-development-release.apk" "$RUNNER_TEMP/apk/spatia-development-debug.apk"
+          cp "$apks/production/release/app-production-release.apk" "$RUNNER_TEMP/apk/spatia-production-debug.apk"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: spatia-apk-debug
+          path: ${{ runner.temp }}/apk/*.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  # Trusted code only: the environment's deployment branch policy limits it to main and dev
+  release:
+    name: Build signed APK
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: android-release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install Gradle
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/gradle.zip" "https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip"
+          echo "$GRADLE_SHA256  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/gradle-$GRADLE_VERSION/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+
+      # main ships the production site and every other branch the development one, unless a manual
+      # run picks a site. Production and development have separate accounts and projects
+      - name: Choose site
+        id: site
+        env:
+          CHOSEN: ${{ inputs.site || 'branch' }}
+        run: |
+          site=$CHOSEN
+          if [ "$site" = branch ]; then
+            site=$([ "$GITHUB_REF" = refs/heads/main ] && echo production || echo development)
+          fi
+          case $site in
+            production) origin="https://$HOST" ;;
+            development) origin="https://$HOST:$DEVELOPMENT_PORT" ;;
+            *) echo "::error::Unknown site '$site'"; exit 1 ;;
+          esac
+          echo "Building the $site APK for $origin"
+          { echo "SITE=$site"; echo "ORIGIN=$origin"; } >> "$GITHUB_ENV"
+          echo "site=$site" >> "$GITHUB_OUTPUT"
+
       - name: Restore signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.SPATIA_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.SPATIA_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SPATIA_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SPATIA_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/spatia-release.jks"
-            echo "SPATIA_KEYSTORE=$RUNNER_TEMP/spatia-release.jks" >> "$GITHUB_ENV"
-          else
-            echo "::warning::SPATIA_KEYSTORE_BASE64 is not set; building a debug-signed APK"
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "::error::The android-release environment is missing a SPATIA_KEY* secret"
+            exit 1
           fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/spatia-release.jks"
+          echo "SPATIA_KEYSTORE=$RUNNER_TEMP/spatia-release.jks" >> "$GITHUB_ENV"
 
       - name: Build
         working-directory: apps/android
@@ -70,25 +140,22 @@ jobs:
           SPATIA_KEYSTORE_PASSWORD: ${{ secrets.SPATIA_KEYSTORE_PASSWORD }}
           SPATIA_KEY_ALIAS: ${{ secrets.SPATIA_KEY_ALIAS }}
           SPATIA_KEY_PASSWORD: ${{ secrets.SPATIA_KEY_PASSWORD }}
-          PORT: ${{ inputs.port || '8443' }}
         run: |
-          gradle --no-daemon assembleRelease -PspatiaPort="$PORT"
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/spatia.apk"
+          variant=${SITE^}
+          gradle --no-daemon "assemble${variant}Release" -PspatiaHost="$HOST" -PspatiaPort="$DEVELOPMENT_PORT"
+          rm -f "$SPATIA_KEYSTORE"
 
-      # The fingerprint must match apps/web/editor/public/.well-known/assetlinks.json
-      - name: Check signing fingerprint
+      # Fails before upload unless the release key listed in assetlinks.json signed it
+      - name: Check address and signing
         run: |
-          signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          actual=$("$signer" verify --print-certs "$RUNNER_TEMP/spatia.apk" | sed -n 's/.*SHA-256 digest: //p' | head -1 | tr 'a-f' 'A-F' | sed 's/../&:/g; s/:$//')
-          echo "APK signed with $actual"
-          if [ -n "${SPATIA_KEYSTORE:-}" ] && ! grep -q "$actual" apps/web/editor/public/.well-known/assetlinks.json; then
-            echo "::error::The signing key does not match assetlinks.json"
-            exit 1
-          fi
+          apk="apps/android/app/build/outputs/apk/$SITE/release/app-$SITE-release.apk"
+          bash apps/android/check-apk.sh "$apk" "$ORIGIN" release
+          mkdir "$RUNNER_TEMP/apk"
+          cp "$apk" "$RUNNER_TEMP/apk/spatia.apk"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: spatia-apk
-          path: ${{ runner.temp }}/spatia.apk
+          name: spatia-apk-${{ steps.site.outputs.site }}
+          path: ${{ runner.temp }}/apk/spatia.apk
           if-no-files-found: error
           retention-days: 30

@@ -5,11 +5,15 @@ plugins {
     id("com.android.application")
 }
 
-// The development site by default; -PspatiaHost/-PspatiaPort build for another HTTPS origin
-// (production is -PspatiaPort=443). The port is part of the origin Android verifies
+// Two sites, one per flavor: production (https://host, no port) and development (https://host:port,
+// 8443 unless -PspatiaPort says otherwise). -PspatiaHost changes the host of both. The port is part
+// of the origin Android verifies, and each flavor's manifest declares its own link filter, because
+// production links omit the port and Android only matches a portless link to a portless filter
 val host = providers.gradleProperty("spatiaHost").getOrElse("team32.dp-ext8.com")
-val port = providers.gradleProperty("spatiaPort").getOrElse("8443")
-val origin = if (port == "443") "https://$host" else "https://$host:$port"
+val developmentPort = providers.gradleProperty("spatiaPort").getOrElse("8443")
+require(developmentPort.toIntOrNull() in 1..65535 && developmentPort != "443") {
+    "spatiaPort must be a port other than 443; build the production flavor for the portless site"
+}
 // CI supplies the release key; without it the APK is debug-signed and opens with a URL bar
 val keystore = providers.environmentVariable("SPATIA_KEYSTORE").orNull
 
@@ -24,15 +28,19 @@ android {
         versionCode = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toInt() ?: 1
         versionName = "1.0." + (providers.environmentVariable("GITHUB_RUN_NUMBER").orNull ?: "0")
         manifestPlaceholders["host"] = host
-        manifestPlaceholders["port"] = port
-        // Literal text, not a @string reference: Android passes a referenced meta-data value as
-        // an int ID, and LauncherActivity reads DEFAULT_URL with getString, so it would get null
-        manifestPlaceholders["launchUrl"] = "$origin/"
-        resValue(
-            "string",
-            "asset_statements",
-            """[{\"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": {\"namespace\": \"web\", \"site\": \"$origin\"}}]""",
-        )
+    }
+
+    flavorDimensions += "site"
+    productFlavors {
+        create("development") {
+            dimension = "site"
+            manifestPlaceholders["port"] = developmentPort
+            site("https://$host:$developmentPort")
+        }
+        create("production") {
+            dimension = "site"
+            site("https://$host")
+        }
     }
 
     signingConfigs {
@@ -57,6 +65,18 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+// Points a flavor at a site origin (scheme, host and any port, no trailing slash)
+fun com.android.build.api.dsl.ApplicationProductFlavor.site(origin: String) {
+    // Literal text, not a @string reference: Android passes a referenced meta-data value as an int
+    // ID, and LauncherActivity reads DEFAULT_URL with getString, so it would get null
+    manifestPlaceholders["launchUrl"] = "$origin/"
+    resValue(
+        "string",
+        "asset_statements",
+        """[{\"relation\": [\"delegate_permission/common.handle_all_urls\"], \"target\": {\"namespace\": \"web\", \"site\": \"$origin\"}}]""",
+    )
 }
 
 dependencies {
