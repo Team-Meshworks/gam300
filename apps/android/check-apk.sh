@@ -3,7 +3,7 @@
 #   check-apk.sh <apk> <origin> <release|debug>
 # - the launch, manage-space and link-filter addresses all point at <origin> (https://host[:port]);
 #   a portless origin must have a portless link filter, because Android matches links by port
-# - exactly one signer. release: its SHA-256 is listed for this package in assetlinks.json.
+# - exactly one signing certificate. release: its SHA-256 is listed for this package in assetlinks.json.
 #   debug: it is the Android debug certificate, never a key assetlinks.json trusts
 # Any failure, including apksigner or aapt2 failing, exits non-zero.
 set -euo pipefail
@@ -26,7 +26,7 @@ port=${BASH_REMATCH[3]}
 [[ $port != 443 ]] || fail "write the production origin without :443"
 [[ $signing == release || $signing == debug ]] || fail "signing must be release or debug, not '$signing'"
 
-build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+build_tools=$(find -L "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
 [[ -n $build_tools ]] || fail "no Android build-tools under $ANDROID_HOME"
 
 # --- Addresses -------------------------------------------------------------------------------
@@ -56,11 +56,14 @@ grep -A1 'string/asset_statements$' <<<"$resources" | grep -qF "\"site\": \"$ori
 
 # --- Signer ----------------------------------------------------------------------------------
 certs=$("$build_tools/apksigner" verify --print-certs "$apk") || fail "apksigner could not verify the signature"
-[[ $(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' <<<"$certs") == 1 ]] ||
-  fail "expected exactly one signer; $(basename "$build_tools") apksigner printed: $(tr '\n' ' ' <<<"$certs")"
-digest=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$certs")
-[[ $digest =~ ^[0-9a-f]{64}$ ]] || fail "no complete SHA-256 digest in apksigner's output"
-fingerprint=$(tr 'a-f' 'A-F' <<<"$digest" | sed 's/../&:/g; s/:$//')
+# apksigner prints "Signer #1 certificate …" (build-tools 36) or "V2 Signer: certificate …" with a
+# line set per signature scheme (37+). Either way the APK must name exactly one certificate
+field() { sed -En "s/^(Signer #[0-9]+|V[0-9.]+ Signer:) certificate $1: //p" <<<"$certs" | sort -u; }
+printed() { echo "$(basename "$build_tools") apksigner printed: $(tr '\n' ' ' <<<"$certs")"; }
+digests=$(field SHA-256\ digest)
+[[ -n $digests && $(wc -l <<<"$digests") == 1 ]] || fail "expected exactly one signing certificate; $(printed)"
+[[ $digests =~ ^[0-9a-f]{64}$ ]] || fail "no complete SHA-256 digest; $(printed)"
+fingerprint=$(tr 'a-f' 'A-F' <<<"$digests" | sed 's/../&:/g; s/:$//')
 
 trusted=$(jq -r --arg package "$package" '
   .[] | select(.target.namespace == "android_app" and .target.package_name == $package)
@@ -71,7 +74,7 @@ grep -qxF "$fingerprint" <<<"$trusted" && listed=true
 if [[ $signing == release ]]; then
   $listed || fail "signed with $fingerprint, which assetlinks.json does not list for $package"
 else
-  grep -q '^Signer #1 certificate DN: .*CN=Android Debug' <<<"$certs" || fail "not signed with the debug certificate"
+  [[ $(field DN) == *CN=Android\ Debug ]] || fail "not signed with the debug certificate; $(printed)"
   ! $listed || fail "a debug build is signed with a key assetlinks.json trusts"
 fi
 
