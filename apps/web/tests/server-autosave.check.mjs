@@ -856,15 +856,18 @@ try {
       throw new DOMException("Cancelled", "AbortError");
     };
   });
+  // A paused conflict goes straight to the backup and export choices instead of a failing save
   await page.getByRole("button", { name: "Leave editor", exact: true }).click();
-  await page.getByRole("button", { name: "Exit", exact: true }).click();
+  await page.getByRole("dialog", { name: "Leave without saving?" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "Exit", exact: true }).count(), 0);
+  assert.equal(writes.length, attempts);
   await page.getByRole("button", { name: "Export and Exit", exact: true }).click();
   await page.getByRole("dialog").getByRole("alert").waitFor();
   assert.equal(account, alice);
   await page.getByRole("button", { name: /^(Cancel|Keep editing)$/ }).click();
   // A conflict offers the saved version from its alert rather than the project menu
   await page.getByRole("button", { name: "Load saved version", exact: true }).click();
-  const keepRecovery = page.getByRole("button", { name: "Keep Recovery and Exit", exact: true });
+  const keepRecovery = page.getByRole("button", { name: "Keep Recovery and Load", exact: true });
   await keepRecovery.click();
   await page.getByRole("dialog", { name: "Recover your changes?" }).waitFor();
   assert.equal(writes.length, attempts);
@@ -872,8 +875,18 @@ try {
   await ready();
   assert.equal(await (await sceneNameInput(page)).inputValue(), "Conflicting local edit");
   await page.getByRole("alert").filter({ hasText: "Another revision" }).waitFor();
+  // Autosave is paused by the conflict, so loading offers the backup choices at once, never a save
+  const beforeLoad = writes.length;
   await page.getByRole("button", { name: "Load saved version", exact: true }).click();
-  await page.getByRole("button", { name: "Exit", exact: true }).click();
+  const loadDialog = page.getByRole("dialog", { name: "Load the saved version?" });
+  await loadDialog.waitFor();
+  assert.equal(await loadDialog.getByRole("button", { name: "Exit", exact: true }).count(), 0);
+  for (const name of ["Keep editing", "Export and Load", "Keep Recovery and Load"])
+    await loadDialog.getByRole("button", { name, exact: true }).waitFor();
+  await loadDialog.getByRole("button", { name: "Keep editing", exact: true }).click();
+  await loadDialog.waitFor({ state: "hidden" });
+  assert.equal(writes.length, beforeLoad);
+  await page.getByRole("button", { name: "Load saved version", exact: true }).click();
   await keepRecovery.click();
   mode = "saved";
   await page.getByRole("button", { name: "Use saved version", exact: true }).click();
@@ -925,7 +938,7 @@ try {
   assert.equal(writes.length, beforeStorageFailure);
   await page.getByRole("button", { name: "Leave editor", exact: true }).click();
   await page.getByRole("button", { name: "Exit", exact: true }).click();
-  await keepRecovery.click();
+  await page.getByRole("button", { name: "Keep Recovery and Exit", exact: true }).click();
   await page.getByRole("dialog").getByRole("alert").waitFor();
   assert.equal(account, alice);
   await page.getByRole("button", { name: /^(Cancel|Keep editing)$/ }).click();
