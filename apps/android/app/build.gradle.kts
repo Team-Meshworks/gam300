@@ -25,7 +25,9 @@ android {
         versionName = "1.0." + (providers.environmentVariable("GITHUB_RUN_NUMBER").orNull ?: "0")
         manifestPlaceholders["host"] = host
         manifestPlaceholders["port"] = port
-        resValue("string", "launch_url", "$origin/")
+        // Literal text, not a @string reference: Android passes a referenced meta-data value as
+        // an int ID, and LauncherActivity reads DEFAULT_URL with getString, so it would get null
+        manifestPlaceholders["launchUrl"] = "$origin/"
         resValue(
             "string",
             "asset_statements",
