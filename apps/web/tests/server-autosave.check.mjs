@@ -12,17 +12,19 @@ const alice = "00000000-0000-4000-8000-000000000001";
 const bob = "00000000-0000-4000-8000-000000000002";
 const browser = await launchBrowser({ target: base, args: ["--enable-unsafe-swiftshader"] });
 const context = await browser.newContext();
-let account = alice,
-  document = structuredClone(fixture),
+const mainAuth = { account: alice };
+let document = structuredClone(fixture),
   revision = 7,
   mode = "saved";
 const delayedSave = Promise.withResolvers();
 let catalogueUnavailable = true;
 const writes = [],
   errors = [];
-const api = async (route) => {
+const api = (route) => serveApi(route, mainAuth);
+async function serveApi(route, auth) {
   const request = route.request(),
     path = new URL(request.url()).pathname;
+  const account = auth.account;
   if (await recovery.handle(route, account)) return;
   const json = (status, body) => route.fulfill({ status, json: body });
   if (path === "/api/v1/auth/session")
@@ -50,7 +52,7 @@ const api = async (route) => {
       completionConfirmed: null,
     });
   if (path === "/api/v1/auth/logout") {
-    account = null;
+    auth.account = null;
     return route.fulfill({ status: 204 });
   }
   if (path === `/api/v1/projects/${fixture.projectId}`) {
@@ -77,7 +79,7 @@ const api = async (route) => {
     });
   }
   return json(404, {});
-};
+}
 const recovery = creationRecoveryFixture();
 await context.route("**/api/v1/**", api);
 const page = await context.newPage();
@@ -414,6 +416,7 @@ async function catalogueScenario(capability, revokeDuringRead = false, companion
 }
 async function committedImportRecoveryScenario() {
   const isolated = await browser.newContext();
+  const importAuth = { account: alice };
   const receipts = creationRecoveryFixture();
   const incoming = { ...structuredClone(fixture), title: "Committed import with lost response" };
   const importedId = "65555555-5555-4555-8555-555555555555";
@@ -430,7 +433,7 @@ async function committedImportRecoveryScenario() {
         ackStarted.resolve();
         await ackGate.promise;
       }
-      if (await receipts.handle(route, alice)) return;
+      if (await receipts.handle(route, importAuth.account)) return;
     }
     if (path === "/api/v1/projects" && request.method() === "POST") {
       imports.push(request.postDataJSON());
@@ -451,11 +454,11 @@ async function committedImportRecoveryScenario() {
           permissions: { canEdit: true },
         },
       });
-    return api(route);
+    return serveApi(route, importAuth);
   });
   try {
-    account = alice;
     const editor = await isolated.newPage();
+    await editor.clock.install();
     await editor.goto(url);
     await editor.locator('.save-state[data-state="saved"]').waitFor();
     const original = JSON.stringify(document);
@@ -487,16 +490,41 @@ async function committedImportRecoveryScenario() {
     await dialog
       .getByText("An earlier import completed. Review it before opening it.", { exact: true })
       .waitFor();
-    account = bob;
-    await dialog.getByRole("button", { name: "Review import", exact: true }).click();
+    const review = dialog.getByRole("button", { name: "Review import", exact: true });
+    // Pause background session polling only after the recovery dialog has loaded.
+    const pausedAt = new Date();
+    await editor.clock.setFixedTime(pausedAt);
+    await editor.clock.pauseAt(pausedAt);
+    const isSession = (message) => new URL(message.url()).pathname === "/api/v1/auth/session";
+    const isolatedSession = await editor.evaluate(async () => {
+      const response = await fetch("/api/v1/auth/session", { cache: "no-store" });
+      return response.json();
+    });
+    assert.equal(isolatedSession.userId, alice);
+
+    importAuth.account = bob;
+    await review.click();
     await dialog
       .getByRole("alert")
       .filter({ hasText: /account changed/i })
       .waitFor();
     assert.equal(acknowledgements.length, 0);
     assert.equal(await editor.evaluate((key) => localStorage.getItem(key), operationKey), pending);
-    account = alice;
-    await dialog.getByRole("button", { name: "Review import", exact: true }).click();
+    // The original editor revalidates while the isolated editor is signed in as Bob.
+    const [sessionRequest] = await Promise.all([
+      page.waitForRequest(isSession),
+      page.evaluate(() => window.dispatchEvent(new Event("online"))),
+    ]);
+    const sessionResponse = await sessionRequest.response();
+    assert.equal(
+      (await sessionResponse.json()).userId,
+      alice,
+      "The original tab stays signed in as Alice",
+    );
+    importAuth.account = alice;
+    await editor.clock.setSystemTime(new Date());
+    await editor.clock.resume();
+    await review.click();
     await dialog.getByText(/Committed import with lost response/).waitFor();
     if (process.env.SPATIA_IMPORT_RECOVERY_SCREENSHOT)
       await editor.screenshot({
@@ -528,7 +556,6 @@ async function committedImportRecoveryScenario() {
     );
   } finally {
     ackGate.resolve();
-    account = alice;
     await isolated.close();
   }
 }
@@ -881,7 +908,7 @@ try {
   await page.getByRole("button", { name: "Leave editor", exact: true }).click();
   await page.getByRole("button", { name: "Exit", exact: true }).click();
   await page.getByRole("dialog").getByRole("alert").waitFor();
-  assert.equal(account, alice);
+  assert.equal(mainAuth.account, alice);
   assert.equal(new URL(page.url()).searchParams.get("projectId"), fixture.projectId);
   await page.getByRole("button", { name: /^(Cancel|Keep editing)$/ }).click();
   const failedMutation = writes.at(-1).clientMutationId;
@@ -908,7 +935,7 @@ try {
   assert.equal(writes.length, attempts);
   await page.getByRole("button", { name: "Export and exit", exact: true }).click();
   await page.getByRole("dialog").getByRole("alert").waitFor();
-  assert.equal(account, alice);
+  assert.equal(mainAuth.account, alice);
   await page.getByRole("button", { name: /^(Cancel|Keep editing)$/ }).click();
   // A conflict offers the saved version from its alert rather than the project menu
   await page.getByRole("button", { name: "Load saved version", exact: true }).click();
@@ -960,13 +987,13 @@ try {
   mode = "failed";
   await edit("Draft retained after sign-out");
   await page.locator('.save-state[data-state="failed"]').waitFor();
-  account = null;
+  mainAuth.account = null;
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.waitForURL(
     `${base}/login?returnTo=${encodeURIComponent(`/?projectId=${fixture.projectId}`)}`,
   );
   await page.getByRole("heading", { name: "Welcome back.", exact: true }).waitFor();
-  account = alice;
+  mainAuth.account = alice;
   mode = "saved";
   await page.goto(url);
   await page.getByRole("button", { name: "Recover changes", exact: true }).click();
@@ -985,7 +1012,7 @@ try {
   await page.getByRole("button", { name: "Exit", exact: true }).click();
   await page.getByRole("button", { name: "Leave with backup", exact: true }).click();
   await page.getByRole("dialog").getByRole("alert").waitFor();
-  assert.equal(account, alice);
+  assert.equal(mainAuth.account, alice);
   await page.getByRole("button", { name: /^(Cancel|Keep editing)$/ }).click();
   await restoreForRetry();
   await projectOption("Retry Save");
@@ -996,7 +1023,7 @@ try {
   const restoreAfterExpiry = await invalidateRecoveryRevision();
   await edit("Only live draft after expiry");
   await page.locator('.save-state[data-state="failed"]').waitFor();
-  account = null;
+  mainAuth.account = null;
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.getByRole("alert").filter({ hasText: "recovery storage failed" }).waitFor();
   assert.equal(
@@ -1013,7 +1040,7 @@ try {
   await page.getByRole("alert").filter({ hasText: "Sign in before opening" }).waitFor();
   assert.equal(page.url(), url, "A failed recovery write must keep the only draft in this tab");
   assert.equal(await page.locator(".editor-shell").count(), 0);
-  account = alice;
+  mainAuth.account = alice;
   await restoreAfterExpiry();
   await page.getByRole("button", { name: "Retry opening" }).click();
   await ready();
@@ -1034,7 +1061,7 @@ try {
   mode = "failed";
   await edit("Alice private edit");
   await page.locator('.save-state[data-state="failed"]').waitFor();
-  account = bob;
+  mainAuth.account = bob;
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.getByRole("alert").filter({ hasText: "account changed or expired" }).waitFor();
   assert.equal(await page.locator(".editor-shell").count(), 0);
@@ -1069,7 +1096,7 @@ try {
   assert.equal(await departureName.evaluate((input) => input.value), "Preserved departure edit");
   await page.evaluate(() => window.releaseDeparture());
   await page.waitForURL("**/home");
-  assert.equal(account, bob);
+  assert.equal(mainAuth.account, bob);
   assert.deepEqual(errors, []);
   console.log(
     "Actual editor autosave, fresh open, retry identity, conflict/recovery choices, cancelled export/departure, delayed acknowledgements, expiry redirects with draft recovery, storage failure, successful departure and account isolation passed.",
