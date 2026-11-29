@@ -87,10 +87,12 @@ export async function checkServerEditor(browser, origin, accounts, asset) {
     await (await sceneNameInput(page)).fill("Keep these conflicting edits");
     await (await sceneNameInput(page)).press("Enter");
     await page.getByRole("alert").filter({ hasText: "Another revision" }).waitFor();
+    // Autosave is paused by the conflict, so leaving offers the backup choices without a save
     await page.getByRole("button", { name: "Leave editor", exact: true }).click();
-    await page.getByRole("button", { name: "Exit", exact: true }).click();
-    await page.getByRole("dialog").getByRole("alert").waitFor();
-    await page.getByRole("button", { name: "Keep editing", exact: true }).click();
+    const leaving = page.getByRole("dialog", { name: "Leave without saving?" });
+    await leaving.waitFor();
+    assert.equal(await leaving.getByRole("button", { name: "Exit", exact: true }).count(), 0);
+    await leaving.getByRole("button", { name: "Keep editing", exact: true }).click();
     assert.equal(
       await (await sceneNameInput(page)).inputValue(),
       "Keep these conflicting edits",
