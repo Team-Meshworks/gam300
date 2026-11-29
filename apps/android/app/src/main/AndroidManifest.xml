@@ -49,10 +49,16 @@
         </activity>
     </application>
 
-    <!-- Android 11+ only lets the launcher find Chrome if it declares it looks for one -->
+    <!-- Android 11+ only shows an app the packages it declares it looks for: Chrome for the
+         launcher, and browsers for LinkActivity to hand other sites' links to -->
     <queries>
         <intent>
             <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
         </intent>
     </queries>
 </manifest>
