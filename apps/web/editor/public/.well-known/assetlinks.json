@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.teammeshworks.spatia",
+      "sha256_cert_fingerprints": [
+        "35:57:05:3F:94:AE:AB:2F:69:54:0E:D1:64:78:4F:1F:32:33:B3:0B:0C:BE:7D:3F:8F:60:BA:E3:34:1A:A3:97"
+      ]
+    }
+  }
+]
