@@ -56,7 +56,8 @@ grep -A1 'string/asset_statements$' <<<"$resources" | grep -qF "\"site\": \"$ori
 
 # --- Signer ----------------------------------------------------------------------------------
 certs=$("$build_tools/apksigner" verify --print-certs "$apk") || fail "apksigner could not verify the signature"
-[[ $(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' <<<"$certs") == 1 ]] || fail "expected exactly one signer"
+[[ $(grep -c '^Signer #[0-9]* certificate SHA-256 digest:' <<<"$certs") == 1 ]] ||
+  fail "expected exactly one signer; $(basename "$build_tools") apksigner printed: $(tr '\n' ' ' <<<"$certs")"
 digest=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$certs")
 [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail "no complete SHA-256 digest in apksigner's output"
 fingerprint=$(tr 'a-f' 'A-F' <<<"$digest" | sed 's/../&:/g; s/:$//')
